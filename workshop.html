@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sleigh Workshop</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#dbe7f4;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#13233d}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.panel{position:fixed;left:20px;bottom:20px;display:flex;flex-direction:column;gap:12px;background:rgba(255,255,255,.82);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:16px;padding:16px 18px;box-shadow:0 10px 30px rgba(19,35,61,.12);max-width:calc(100vw - 40px)}
+h1{margin:0;font-size:20px;font-weight:800;letter-spacing:-.01em}
+.sub{font-size:13px;color:#4a5a73;margin-top:-6px}
+#swatches{display:flex;gap:8px;flex-wrap:wrap}
+.sw{width:32px;height:32px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px rgba(19,35,61,.25);cursor:pointer}
+.sw.on{box-shadow:0 0 0 3px #13233d}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#views button{font:600 13px system-ui;padding:8px 12px;border-radius:9px;border:1px solid rgba(19,35,61,.18);background:#fff;color:#13233d;cursor:pointer;min-height:36px}
+#views button:hover{background:#eef3fa}
+select{font:600 14px system-ui;padding:6px 8px;border-radius:8px;border:1px solid rgba(19,35,61,.25);min-height:36px;background:#fff;color:#13233d}
+.act{font:700 13px system-ui;padding:8px 14px;border-radius:9px;border:0;background:#c81e2d;color:#fff;cursor:pointer;min-height:36px}
+input[type=range]{width:110px}
+label{font-size:14px;display:flex;gap:6px;align-items:center;cursor:pointer}
+input[type=checkbox]{width:18px;height:18px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="panel">
+  <h1>Sleigh Workshop</h1>
+  <div class="sub">Drag to orbit, pinch or scroll to zoom. Paint: <b id="cname">Santa red</b></div>
+  <div id="swatches"></div>
+  <div class="row" id="views"><button data-v="side" type="button">Side</button><button data-v="front" type="button">Front</button><button data-v="back" type="button">Back</button><button data-v="top" type="button">Top</button><button data-v="close" type="button">Close-up</button><button data-v="face" type="button">Face</button><button data-v="deer" type="button">Reindeer</button></div>
+  <div class="row"><label>Rider <select id="riders"></select></label><button id="throw" type="button" class="act">Throw</button><label>Steer <input id="steer" type="range" min="-1" max="1" step="0.05" value="0"></label></div>
+  <div class="row"><label><input id="rider" type="checkbox" checked> Rider</label><label><input id="spin" type="checkbox" checked> Turntable</label></div>
+</div>
+<script type="module" src="/src/client/workshop.js"></script>
+</body>
+</html>

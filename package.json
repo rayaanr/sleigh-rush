@@ -1,0 +1,35 @@
+{
+  "name": "sleigh-rush",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Sleigh Rush: a multiplayer snowball sleigh race (Netlify Unwrapped 2026)",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:client": "vite",
+    "dev:server": "tsx watch scripts/dev-server.ts",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite build && tsx scripts/dev-server.ts --static dist",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource/fredoka": "^5.3.0",
+    "@netlify/blobs": "^11.1.12",
+    "@netlify/server": "^0.1.6",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.1"
+  }
+}

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Sleigh Rush</title>
+<style>
+/*
+VOICE   calm, friendly winter game: the 3D scene carries the Christmas mood, the UI stays out of the way
+IDEA    clean white cards on top of a snowy race
+PICTURE the 3D race
+COLOUR  white cards, deep ink, one red accent
+TYPE    Fredoka throughout
+*/
+:root{--red:#d32f3a;--red-d:#9e1f29;--ink:#16233a;--muted:#5a6880;--card:#ffffff;--line:#e3e9f2}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#dbe7f4;font-family:Fredoka,system-ui,-apple-system,"Segoe UI",sans-serif;color:#fff;-webkit-user-select:none;user-select:none;touch-action:none}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hide{display:none!important}
+.xmas,.hand{font-family:inherit}
+button{font-family:inherit}
+.gift{border:0;cursor:pointer;color:#fff;font-weight:600;font-size:20px;padding:15px 30px;border-radius:14px;background:var(--red);box-shadow:0 4px 0 var(--red-d),0 10px 24px rgba(160,30,40,.25);min-height:52px}
+.gift:active{transform:translateY(3px);box-shadow:0 1px 0 var(--red-d)}
+.tagbtn{border:0;cursor:pointer;background:rgba(255,255,255,.92);color:var(--ink);font-weight:600;font-size:15px;padding:12px 18px;border-radius:12px;min-height:48px}
+.tagbtn.green{background:#eef3f9}
+.gift:focus-visible,.tagbtn:focus-visible,.ctl:focus-visible,#mute:focus-visible{outline:3px solid #7cb7ff;outline-offset:3px}
+
+/* menu */
+#menu{position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,320px);align-items:end;gap:4vw;padding:7vh 6vw;background:linear-gradient(180deg,rgba(10,20,40,0) 35%,rgba(10,20,40,.45) 100%)}
+.ribbon{display:block;font-size:15px;font-weight:500;letter-spacing:.04em;opacity:.9;margin-bottom:6px;text-shadow:0 1px 3px rgba(0,0,0,.4)}
+#menu h1{margin:0;font-size:clamp(56px,8vw,104px);font-weight:700;line-height:.95;letter-spacing:-.02em;text-shadow:0 4px 18px rgba(0,0,0,.25)}
+#menu h1 em{font-style:normal;color:#fff;opacity:.92}
+#menu p.lead{margin:14px 0 26px;font-size:clamp(16px,1.6vw,19px);max-width:500px;line-height:1.5;text-shadow:0 1px 3px rgba(0,0,0,.5)}
+.row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.howto{background:var(--card);color:var(--ink);border-radius:16px;padding:20px 22px;box-shadow:0 14px 34px rgba(0,0,0,.18)}
+.howto h2{margin:0 0 10px;font-size:18px;font-weight:600}
+.howto ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:9px;font-size:15px;color:#2c3a52}
+.howto li{display:flex;align-items:center;gap:9px}
+.k{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;padding:0 7px;border-radius:7px;background:#f1f4f9;border:1px solid var(--line);font:600 13px Fredoka,sans-serif;color:var(--ink)}
+.howto li.tapnote{display:none}.touch .howto li.tapnote{display:flex}.touch .howto li.keyonly{display:none}
+
+/* HUD */
+#hud{position:fixed;inset:0;pointer-events:none}
+.pill{background:rgba(255,255,255,.92);color:var(--ink);border-radius:12px;box-shadow:0 4px 14px rgba(0,0,0,.12)}
+#pos{position:absolute;left:22px;top:22px;display:flex;align-items:baseline;gap:4px;padding:8px 14px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:14px;box-shadow:0 4px 14px rgba(0,0,0,.12)}
+#pos b{font-size:34px;line-height:1;font-weight:700;color:var(--red)}#pos b sup{font-size:15px}
+#pos span{font-size:14px;color:var(--muted)}
+#time{position:absolute;right:28px;top:24px;font-weight:600;font-size:20px;font-variant-numeric:tabular-nums;padding:8px 14px;background:rgba(255,255,255,.92);color:var(--ink);border-radius:12px;box-shadow:0 4px 14px rgba(0,0,0,.12)}
+#mapBox{position:absolute;left:24px;top:92px;display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+#minimap{width:150px;height:230px;filter:drop-shadow(0 2px 6px rgba(0,0,0,.2))}
+#dist{font-size:13px;font-weight:600;background:rgba(255,255,255,.92);color:var(--ink);padding:4px 10px;border-radius:10px}
+#feed{position:absolute;right:28px;top:76px;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.feedItem{background:rgba(255,255,255,.9);color:var(--ink);padding:6px 12px;border-radius:10px;font-size:14px;animation:slide .25s ease-out}
+.feedItem b{font-weight:600}.feedItem b.me{color:var(--red)}
+@keyframes slide{from{opacity:0;transform:translateX(16px)}}
+#ammo{position:absolute;left:24px;bottom:24px;display:flex;gap:7px;align-items:center;background:rgba(255,255,255,.9);padding:8px 12px;border-radius:12px}
+#ammo:before{content:"Snowballs";font-size:13px;font-weight:600;color:var(--muted);margin-right:3px}
+#ammo i{width:20px;height:20px;border-radius:50%;border:2px dashed #b8c4d6}
+#ammo i.on{border:0;background:radial-gradient(circle at 35% 35%,#fff 0 40%,#d6e4f4 100%);box-shadow:0 1px 3px rgba(0,0,0,.25),inset 0 0 0 1px #c6d4e6}
+#toast{position:absolute;left:50%;top:30%;transform:translate(-50%,-50%);font-size:clamp(30px,4.5vw,52px);font-weight:700;opacity:0;white-space:nowrap;text-shadow:0 2px 12px rgba(0,0,0,.35)}
+#toast.pop{animation:toast 1s ease-out}
+@keyframes toast{0%{opacity:0;transform:translate(-50%,-40%)}15%{opacity:1;transform:translate(-50%,-50%)}75%{opacity:1}100%{opacity:0;transform:translate(-50%,-58%)}}
+#spd{position:absolute;right:28px;bottom:22px;font-size:46px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;text-shadow:0 2px 12px rgba(0,0,0,.3)}
+#spd small{font-size:.34em;margin-left:5px;opacity:.9}
+#spd.drift{color:#ffe7b0}
+#countdown{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);pointer-events:none;font-weight:700;font-size:clamp(90px,14vw,160px);text-shadow:0 4px 24px rgba(0,0,0,.3)}
+#countdown.go{color:#fff}
+#countdown.pop{animation:cd .9s ease-out forwards}
+@keyframes cd{0%{opacity:0;transform:translate(-50%,-50%) scale(1.3)}20%{opacity:1;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-50%) scale(.95)}}
+
+/* touch controls */
+.ctl{display:none;position:absolute;bottom:22px;pointer-events:auto;border-radius:50%;border:2px solid rgba(255,255,255,.8);background:rgba(15,25,40,.35);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);align-items:center;justify-content:center;touch-action:none;color:#fff;font-weight:600}
+.ctl.down{background:rgba(255,255,255,.4)}
+.touch .ctl{display:flex}
+#left{left:22px;width:86px;height:86px;bottom:70px}#right{left:122px;width:86px;height:86px;bottom:70px}
+#throw{right:22px;width:108px;height:108px;font-size:17px;background:var(--red);border-color:#fff}
+#brake{right:39px;width:74px;height:74px;bottom:146px;font-size:14px}
+.touch #ammo{left:auto;right:22px;bottom:236px}.touch #ammo:before{display:none}
+.touch #spd{right:auto;left:50%;transform:translateX(-50%);bottom:auto;top:20px;font-size:28px}
+#mute{position:fixed;right:18px;top:18px;width:44px;height:44px;border-radius:50%;border:0;background:rgba(15,25,40,.45);display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:6}
+#mute .no{display:none}#mute.off .no{display:block}#mute.off .on{display:none}
+body.inrace #mute{top:24px}body.inrace #time{right:74px}
+.touch.inrace #mute{top:14px;right:10px;width:40px;height:40px}.touch.inrace #time{right:58px;top:16px;font-size:16px}
+
+body.done #mapBox,body.done #ammo,body.done #feed,body.done #spd,body.done .ctl{opacity:0;transition:opacity .6s}
+/* results */
+#results{position:fixed;inset:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,520px);align-items:center;gap:4vw;padding:6vh 6vw;background:linear-gradient(90deg,rgba(10,20,40,0) 20%,rgba(10,20,40,.4) 100%)}
+.rl{align-self:end;padding-bottom:3vh;display:flex;flex-direction:column;align-items:flex-start;gap:12px;animation:rise .45s ease-out both}
+.bigbauble{display:flex;align-items:baseline}
+.bigbauble .rk{font-size:clamp(84px,11vw,140px);font-weight:700;line-height:.9;text-shadow:0 4px 24px rgba(0,0,0,.25)}
+.bigbauble sup{font-size:.34em;margin-left:2px}
+.rkLbl{font-size:clamp(24px,2.6vw,32px);font-weight:600;text-shadow:0 2px 12px rgba(0,0,0,.35)}
+.tags{display:flex;gap:10px;flex-wrap:wrap}
+.tags div{background:rgba(255,255,255,.94);color:var(--ink);padding:10px 14px;border-radius:12px;display:flex;flex-direction:column;gap:2px;min-width:120px}
+.tags b{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1}.tags span{font-size:13px;color:var(--muted)}
+.tags .hi b{color:var(--red)}
+.list{background:var(--card);color:var(--ink);border-radius:18px;padding:22px 24px;box-shadow:0 20px 50px rgba(0,0,0,.25);animation:rise .45s .08s ease-out both}
+.list h2{margin:0;font-size:24px;font-weight:600}
+.list .sub{margin:2px 0 12px;font-size:14px;color:var(--muted)}
+ol{list-style:none;margin:0 0 16px;padding:0;display:flex;flex-direction:column}
+#resList li{display:flex;align-items:center;gap:12px;height:42px;border-bottom:1px solid var(--line);animation:write .35s ease-out both}
+#resList li:last-child{border-bottom:0}
+#resList li .n{width:28px;height:28px;flex:none;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;background:#eef2f8;color:var(--ink)}
+#resList li.p1 .n{background:#f4cf62;color:#4a3300}li.p2 .n{background:#d6dde6}li.p3 .n{background:#e2b58a;color:#3f230a}
+#resList li .sw{width:10px;height:10px;border-radius:50%;flex:none}
+#resList li .nm{flex:1;font-size:17px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#resList li .fl{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.05em}
+#resList li .tm{width:80px;text-align:right;font-size:16px;font-variant-numeric:tabular-nums;color:#2c3a52}
+#resList li.me{background:#fdeef0;border-radius:10px;margin:0 -10px;padding:0 10px;border-bottom-color:transparent}
+#resList li.me .nm{font-weight:600;color:var(--red)}
+@keyframes write{from{opacity:0;transform:translateY(6px)}}
+@keyframes rise{from{opacity:0;transform:translateY(24px)}}
+.ract{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;border-radius:5px;margin-left:8px;vertical-align:middle}
+.touch kbd{display:none}
+
+@media (max-width:860px){
+  #menu{grid-template-columns:1fr;align-content:end;padding:70px 22px 26px;gap:20px;background:linear-gradient(180deg,rgba(10,20,40,0) 15%,rgba(10,20,40,.55) 55%,rgba(10,20,40,.7) 100%)}
+  #results{grid-template-columns:1fr;align-content:start;gap:16px;padding:60px 16px 24px;overflow-y:auto;background:rgba(10,20,40,.5)}
+  .rl{flex-direction:row;flex-wrap:wrap;align-items:baseline;align-self:start;padding:0}
+  .bigbauble .rk{font-size:72px}.rkLbl{font-size:22px;flex:1;min-width:150px}
+  .tags b{font-size:19px}.tags div{min-width:0;padding:8px 12px}
+  .list{padding:18px 16px}#resList li{height:38px}#resList li .nm{font-size:16px}#resList li .tm{font-size:15px;width:68px}
+}
+@media (max-width:700px){#pos{left:14px;top:16px;padding:6px 12px}#pos b{font-size:26px}#mapBox{left:16px;top:76px}#minimap{width:96px;height:148px}#dist{font-size:12px}#feed{right:12px;top:100px}.feedItem{font-size:12px}.feedItem:nth-child(n+3){display:none}}
+@media (max-height:500px){#pos b{font-size:24px}#mapBox{top:70px}#minimap{width:68px;height:104px}#dist{font-size:10px}.feedItem:nth-child(n+3){display:none}#left,#right{bottom:22px}#brake{bottom:22px;right:146px}.touch #ammo{bottom:150px}#menu{padding:20px 22px;grid-template-columns:minmax(0,1fr) minmax(0,290px);align-items:end}#menu h1{font-size:54px}#menu p.lead{margin:8px 0 14px;font-size:15px}.howto{padding:14px 16px}.howto ul{gap:5px;font-size:14px}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="menu">
+  <div>
+    <span class="ribbon">Reindeer Mountain</span>
+    <h1>Sleigh <em>Rush</em></h1>
+    <p class="lead">Race 7 rivals down the snowy mountain. Grab snowballs, splat whoever's ahead, and dodge the rocks.</p>
+    <div class="row">
+      <button id="play" class="gift" type="button">Start race</button>
+      <button id="gfx" class="tagbtn" type="button">Graphics: Auto</button>
+    </div>
+  </div>
+  <div class="howto">
+    <h2 class="xmas">How to play</h2>
+    <ul class="hand">
+      <li class="keyonly"><span class="k">&larr;</span><span class="k">&rarr;</span> Steer the sleigh</li>
+      <li class="keyonly"><span class="k">&darr;</span> Drag your feet to brake</li>
+      <li class="keyonly"><span class="k">Space</span> Throw a snowball</li>
+      <li class="tapnote">Hold the arrows to steer</li>
+      <li class="tapnote">Tap Throw to fling a snowball</li>
+      <li>Blue rings refill snowballs, gifts boost you</li>
+      <li class="keyonly"><span class="k">M</span> Sound on or off</li>
+    </ul>
+  </div>
+</div>
+
+<div id="hud" class="hide">
+  <div id="pos"></div>
+  <div id="mapBox"><canvas id="minimap" width="150" height="230"></canvas><div id="dist"></div></div>
+  <div id="time">0:00.00</div>
+  <div id="feed"></div>
+  <div id="ammo"></div>
+  <div id="toast" class="xmas"></div>
+  <button id="left" class="ctl" type="button" aria-label="Steer left"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button id="right" class="ctl" type="button" aria-label="Steer right"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button>
+  <button id="throw" class="ctl" type="button">Throw</button>
+  <button id="brake" class="ctl" type="button" aria-label="Brake">Brake</button>
+  <div id="spd"></div>
+</div>
+<div id="countdown" class="xmas"></div>
+<button id="mute" type="button" aria-label="Turn sound off"><svg class="on" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg><svg class="no" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l5 6M22 9l-5 6"/></svg></button>
+
+<div id="results" class="hide">
+  <div class="rl">
+    <div class="bigbauble"><span class="rk xmas"><span id="rkN">4</span><sup id="rkS">th</sup></span></div>
+    <div id="rkLbl" class="rkLbl">Good race</div>
+    <div class="tags">
+      <div><b id="stTime">0:00.00</b><span>Race time</span></div>
+      <div><b id="stHits">0</b><span>Snowball hits</span></div>
+      <div class="hi"><b id="stPts">+0</b><span>Points for Sri Lanka</span></div>
+    </div>
+  </div>
+  <div class="list">
+    <h2>Results</h2>
+    <div class="sub">Reindeer Mountain</div>
+    <ol id="resList" class="hand"></ol>
+    <div class="ract">
+      <button id="again" class="gift" type="button">Race again<kbd>Enter</kbd></button>
+      <button id="toMenu" class="tagbtn green" type="button">Menu</button>
+    </div>
+  </div>
+</div>
+<script type="module" src="/src/client/main.ts"></script>
+</body>
+</html>
