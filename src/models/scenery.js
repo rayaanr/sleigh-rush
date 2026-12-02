@@ -363,20 +363,15 @@ export function farTreeVariants(renderer, specs = [[1, 9, 2.6], [2, 7, 2.2], [3,
 // ------------------------------------------------------------------ fences
 /** one 3 m span: a post, two split rails, and the snow that has settled on them. z runs along the fence */
 export function fenceSpanGeo() {
+  // kept lean (about 150 triangles): there are over a thousand spans along the course
   const parts = [];
-  const post = wood(new Cyl(0.07, 0.095, 1.3, 7, 1), 0xd9c9b4, 0.45); put(post, 0, 0.5, 0);
-  parts.push(post);
-  const cap = snowy(blob(0.125, 1, 0.12, 2, 3, 0.62)); put(cap, 0, 1.17, 0); parts.push(cap);
+  parts.push(put(wood(new Cyl(0.07, 0.095, 1.3, 6, 1), 0xd9c9b4, 0.45), 0, 0.5, 0));
+  const cap = snowy(blob(0.13, 0, 0.1, 2, 3, 0.6)); parts.push(put(cap, 0, 1.17, 0));
   for (const [y, off, tw] of [[0.42, 0.05, 0.12], [0.9, -0.05, -0.1]]) {
-    const rail = new Cyl(0.047, 0.058, 3.12, 6, 3);
-    const p = rail.attributes.position;
-    for (let i = 0; i < p.count; i++) { const t = p.getY(i); p.setX(i, p.getX(i) + Math.sin(t * 2.1 + y * 5) * 0.018); }
-    wood(rail, y > 0.6 ? 0xcdbba5 : 0xbda991, 0.9);
-    put(rail, off, y, 1.5, Math.PI / 2 + tw * 0.03, 0, tw);
-    parts.push(rail);
+    const rail = wood(new Cyl(0.047, 0.058, 3.12, 6, 1), y > 0.6 ? 0xcdbba5 : 0xbda991, 0.9);
+    parts.push(put(rail, off, y, 1.5, Math.PI / 2 + tw * 0.03, 0, tw));
   }
-  const sn = snowy(pillow(0.13, 0.07, 2.5, 2, 9, 0.03, 4)); put(sn, -0.05, 0.975, 1.55); parts.push(sn);
-  const base = snowy(driftGeo(0.34, 0.16, 6)); parts.push(base);
+  parts.push(put(snowy(pillow(0.13, 0.07, 2.5, 1, 4, 0.03, 4)), -0.05, 0.975, 1.55));
   return mergeGeometries(parts.map((g) => (g.index ? g.toNonIndexed() : g)), false);
 }
 export function fenceDemo() {

@@ -40,7 +40,7 @@ function applyQuality(level) {
   Q.level = level;
   const dpr = window.devicePixelRatio || 1;
   renderer.setPixelRatio([Math.min(dpr, 0.75), Math.min(dpr, 1), Math.min(dpr, 1.5)][level]);
-  Object.assign(Q, [{ nearBack: -40, nearFwd: 90, animR: 30, snow: 400 }, { nearBack: -80, nearFwd: 150, animR: 50, snow: 900 }, { nearBack: -130, nearFwd: 230, animR: 90, snow: 1600 }][level]);
+  Object.assign(Q, [{ nearBack: -30, nearFwd: 70, animR: 30, snow: 400 }, { nearBack: -60, nearFwd: 120, animR: 50, snow: 900 }, { nearBack: -110, nearFwd: 190, animR: 90, snow: 1600 }][level]);
   if (typeof sun !== 'undefined') sun.castShadow = level > 0;
   if (typeof snowGeo !== 'undefined') snowGeo.setDrawRange(0, Q.snow);
   resize();
@@ -1041,7 +1041,7 @@ function loop(now) {
     const p = r.mesh.position, d1 = camera.position.distanceTo(p);
     frame(r.s + 3.5, F2);
     const d2 = Math.hypot(camera.position.x - (F2.p.x + F2.r.x * r.u), camera.position.z - (F2.p.z + F2.r.z * r.u));
-    r.mesh.visible = d1 > 3.2 && d2 > 2.6;
+    r.mesh.visible = d1 > 3.4 && d2 > 3.4;
   }
   // debug free camera in course coordinates: __cam = {s,u,h, ls,lu,lh, fov}
   if (window.__cam) { const c = window.__cam; camera.position.copy(at(c.s, c.u, groundH(c.s, c.u) + c.h)); camera.lookAt(at(c.ls, c.lu, groundH(c.ls, c.lu) + c.lh)); camera.fov = c.fov || 50; camera.updateProjectionMatrix(); }
@@ -1062,8 +1062,11 @@ function loop(now) {
     const near = d > Q.nearBack && d < Q.nearFwd;
     for (const m of c.near) m.visible = near;
     for (const m of c.far) m.visible = !near && d > -180 && d < 1150;
-    for (const m of c.mid) m.visible = d > -170 && d < 620;
+    for (const m of c.mid) { m.visible = d > -170 && d < 620; m.castShadow = d > -90 && d < 140; }
   }
+  // props far up or down the course are not drawn
+  for (const o of obstacles) { const d = o.s - fs; o.mesh.visible = o.alive && d > -80 && d < 520; }
+  for (const p of pickups) { const d = p.s - fs; p.mesh.visible = p.cd <= 0 && d > -80 && d < 520; }
   // chimney smoke
   for (const c of chimneys) {
     if (Math.random() < 0.25) { const p = c.localToWorld(c.userData.chimney.clone()); emit(p, new V(rand(-0.3, 0.3) + 0.6, rand(1.2, 2), rand(-0.3, 0.3)), rand(1.5, 2.5), -0.2); }
@@ -1089,7 +1092,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__game = { simCore: sim, pickups, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
+window.__game = { simCore: sim, pickups, info: renderer.info, applyQuality, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
   for (let t = 0; t < sec; t += 1 / 30) {
     if (state === 'countdown') { countdown -= 1 / 30; if (countdown <= 0) state = 'race'; }
     if (state === 'race' && endTimer > 0) { endTimer -= 1 / 30; if (endTimer <= 0) { showResults(); break; } }

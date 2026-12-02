@@ -205,7 +205,9 @@ export function bakeStatic(root, animated, dynamic) {
     let a = o.parent; while (a && !owners.includes(a)) a = a.parent;
     if (!a) return;
     const geo = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone());
-    for (const k of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(k)) geo.deleteAttribute(k);
+    const keepCol = !!o.material.vertexColors;
+    for (const k of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(k) && !(keepCol && k === 'color')) geo.deleteAttribute(k);
+    if (keepCol && !geo.attributes.color) geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 3).fill(1), 3));
     if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
     if (!geo.attributes.normal) geo.computeVertexNormals();
     geo.clearGroups();
@@ -213,8 +215,9 @@ export function bakeStatic(root, animated, dynamic) {
     geo.applyMatrix4(m);
     if (m.determinant() < 0) {
       // mirrored parts: restore triangle winding so faces don't turn inside out
-      for (const k of ['position', 'normal', 'uv']) {
-        const at = geo.attributes[k], n = at.itemSize, arr = at.array;
+      for (const k of ['position', 'normal', 'uv', 'color']) {
+        const at = geo.attributes[k]; if (!at) continue;
+        const n = at.itemSize, arr = at.array;
         for (let i = 0; i < at.count; i += 3) for (let c = 0; c < n; c++) { const t = arr[(i + 1) * n + c]; arr[(i + 1) * n + c] = arr[(i + 2) * n + c]; arr[(i + 2) * n + c] = t; }
       }
     }

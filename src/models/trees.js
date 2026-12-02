@@ -43,12 +43,17 @@ function textures() {
       x.lineWidth = 1.6 + R() * 1.2;
       x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(ang) * len, py + Math.sin(ang) * len); x.stroke();
     };
-    const twig = (x0, y0, x1, y1, dens) => {
-      x.strokeStyle = '#4a3324'; x.lineWidth = 2; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
+    const twig = (x0, y0, x1, y1, dens, sub = true) => {
+      x.strokeStyle = '#4a3324'; x.lineWidth = sub ? 2 : 1.2; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
       const L = Math.hypot(x1 - x0, y1 - y0), dir = Math.atan2(y1 - y0, x1 - x0);
-      for (let t = 0; t < L; t += 1.6) {
+      // side shoots make the bough read as a dense spray, not a feather
+      if (sub) for (let t = 7; t < L - 4; t += 8) {
+        const px = x0 + Math.cos(dir) * t, py = y0 + Math.sin(dir) * t, sl = (15 - (t / L) * 6) * (0.8 + R() * 0.4);
+        for (const sd of [-1, 1]) { const a = dir + sd * (0.55 + R() * 0.25); twig(px, py, px + Math.cos(a) * sl, py + Math.sin(a) * sl, dens * 0.8, false); }
+      }
+      for (let t = 0; t < L; t += 1.3) {
         const px = x0 + Math.cos(dir) * t, py = y0 + Math.sin(dir) * t;
-        const len = (7 + R() * 5) * (1 - (t / L) * 0.35) * dens;
+        const len = (8 + R() * 6) * (1 - (t / L) * 0.35) * dens;
         needle(px, py, dir + 0.9 + (R() - 0.5) * 0.5, len);
         needle(px, py, dir - 0.9 + (R() - 0.5) * 0.5, len);
         if (R() < 0.5) needle(px, py, dir + (R() - 0.5) * 0.6, len * 0.6);
@@ -128,22 +133,22 @@ export function makeSpruceHQ(seed, height = 9, radius = 2.7) {
   const trunk = new THREE.CylinderGeometry(radius * 0.03, radius * 0.11, height * 0.84, 8, 1);
   trunk.translate(0, height * 0.42, 0);
   // dark inner cone so the tree reads dense, not see-through
-  const core = new THREE.ConeGeometry(radius * 0.38, height * 0.72, 7, 1);
-  core.translate(0, height * 0.52, 0);
+  const core = new THREE.ConeGeometry(radius * 0.5, height * 0.8, 8, 1);
+  core.translate(0, height * 0.54, 0);
   const cards = [];
-  const tiers = 14;
+  const tiers = 16;
   for (let t = 0; t < tiers; t++) {
     const f = t / (tiers - 1);
     const y = height * (0.16 + f * 0.8);
     const len = radius * (1.05 - f * 0.82) * (0.9 + R() * 0.2);
-    const n = t > tiers - 3 ? 5 : 7;
+    const n = t > tiers - 3 ? 5 : t > tiers - 7 ? 7 : 8;
     const off = R() * Math.PI * 2;
     for (let b = 0; b < n; b++) {
       const a = off + (b / n) * Math.PI * 2 + (R() - 0.5) * 0.4;
       const dir = new V(Math.cos(a), 0, Math.sin(a));
       const base = new V(0, y, 0).addScaledVector(dir, radius * 0.05);
       const droop = 0.32 + (1 - f) * 0.25 + R() * 0.1;
-      const w = len * 1.0;
+      const w = len * 1.22;
       cards.push(cardGeo(base, dir, len, w, droop, 0.0));
       cards.push(cardGeo(base.clone().addScaledVector(new V(0, 1, 0), -0.12), dir, len * 0.92, w * 0.9, droop * 1.15, 0.75 * (R() < 0.5 ? 1 : -1)));
     }
