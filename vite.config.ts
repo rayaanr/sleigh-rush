@@ -9,7 +9,7 @@ export default defineConfig({
     target: 'es2022',
     chunkSizeWarningLimit: 1500,
     rollupOptions: {
-      input: { main: resolve(__dirname, 'index.html'), workshop: resolve(__dirname, 'workshop.html') },
+      input: { main: resolve(import.meta.dirname, 'index.html'), workshop: resolve(import.meta.dirname, 'workshop.html') },
     },
   },
   server: {

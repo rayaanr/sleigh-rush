@@ -5,6 +5,8 @@ import { makeSleighHQ } from '../models/sleigh.js';
 import { makeSpruceHQ, spruceMaterials } from '../models/trees.js';
 import { LOOKS, animateRiderHQ, triggerThrow } from '../models/rider.js';
 import { animateReindeer } from '../models/reindeer.js';
+import * as TR from '../shared/track.ts';
+import { RaceSim, makeRacer } from '../shared/sim.ts';
 import { initAudio, sfx, updateAudio, setMuted, isMuted, suspendAudio } from './audio.js';
 
 // ---------------------------------------------------------------- helpers
@@ -98,100 +100,8 @@ const SUN_OFF = new V(-55, 80, 30);
   pm.dispose();
 }
 
-// ---------------------------------------------------------------- track
-const pts = [];
-const NPTS = 38;
-for (let i = 0; i < NPTS; i++) {
-  const z = -i * 62;
-  const x = Math.sin(i * 0.78) * 52 + Math.sin(i * 0.29 + 1) * 80;
-  const y = -i * 13 - Math.sin(i * 0.35) * 14;
-  pts.push(new V(x, y, z));
-}
-const curve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.5);
-const L = curve.getLength();
-const STEP = 2.5;
-const NS = Math.floor(L / STEP);
-const P = [], T = [], R = [], UPV = [];
-for (let i = 0; i <= NS; i++) {
-  const tt = Math.min(1, (i * STEP) / L);
-  const p = curve.getPointAt(tt);
-  const t = curve.getTangentAt(tt).normalize();
-  const r = new V().crossVectors(t, UP).normalize();
-  const u = new V().crossVectors(t.clone().negate(), r).normalize();
-  P.push(p); T.push(t); R.push(r); UPV.push(u);
-}
-// signed curvature (positive = turning right), smoothed
-const CURV = new Float32Array(NS + 1);
-{
-  const raw = new Float32Array(NS + 1);
-  for (let i = 1; i < NS; i++) raw[i] = new V().subVectors(T[i + 1], T[i - 1]).dot(R[i]) / (2 * STEP);
-  for (let i = 0; i <= NS; i++) { let s = 0, n = 0; for (let k = -6; k <= 6; k++) { const j = i + k; if (j >= 0 && j <= NS) { s += raw[j]; n++; } } CURV[i] = s / n; }
-}
-const bankAt = (i) => clamp(CURV[clamp(Math.round(i), 0, NS)] * 20, -0.27, 0.27);
-const START_S = 30;
-const FINISH_S = (NS - 100) * STEP;
-const RUNOUT_END = (NS - 8) * STEP;          // where finished sleighs come to rest
-const G = 9.8;
-const HALF_W = 10.5;
-
-function frame(s, out) {
-  const f = clamp(s / STEP, 0, NS - 1.0001);
-  const i = Math.floor(f), a = f - i;
-  out.p.lerpVectors(P[i], P[i + 1], a);
-  out.t.lerpVectors(T[i], T[i + 1], a).normalize();
-  out.r.lerpVectors(R[i], R[i + 1], a).normalize();
-  out.u.lerpVectors(UPV[i], UPV[i + 1], a).normalize();
-  out.i = f;
-  return out;
-}
-const mkF = () => ({ p: new V(), t: new V(), r: new V(), u: new V(), i: 0 });
-function groundH(s, u) {
-  const f = clamp(s / STEP, 0, NS - 1.0001), i = Math.floor(f), a = f - i;
-  return lerp(P[i].y + bankH(i, u), P[i + 1].y + bankH(i + 1, u), a);
-}
-function curvAt(s) {
-  const f = clamp(s / STEP, 0, NS - 1.0001), i = Math.floor(f), a = f - i;
-  return lerp(CURV[i], CURV[i + 1], a);
-}
-function trackPitch(s) {
-  const f = clamp(s / STEP, 0, NS - 1.0001), i = Math.floor(f);
-  return Math.asin(clamp(T[i].y, -1, 1));
-}
-
-// cross-section: offsets and base heights
-const OFF = [-62, -36, -20, -14, -12.5, -11.5, -6, 0, 6, 11.5, 12.5, 14, 20, 36, 62];
-const BASEH = [30, 11, 3.2, 1.0, 0.45, 0.12, 0, 0, 0, 0.12, 0.45, 1.0, 3.2, 11, 30];
-function noiseAt(i, k) {
-  const o = Math.abs(OFF[k]);
-  if (o < 19) return 0;
-  const amp = o > 50 ? 9 : 3.5;
-  return (Math.sin(i * 0.19 + k * 1.7) + Math.sin(i * 0.067 + k * 2.9) * 0.8 + Math.sin(i * 0.53 + k) * 0.25) * amp;
-}
-const KICKERS = [];
-for (let s = 380; s < FINISH_S - 150; s += 470 + (KICKERS.length % 2) * 80) KICKERS.push(s);
-function kickerH(s, u) {
-  const w = Math.abs(u) < 12 ? 1 : Math.abs(u) < 14.5 ? (14.5 - Math.abs(u)) / 2.5 : 0;
-  if (!w) return 0;
-  for (const k of KICKERS) {
-    const x = s - k;
-    if (x < 0 || x > 15) continue;
-    if (x <= 12.5) return w * 1.0 * Math.pow(x / 12.5, 1.7);
-    return w * 1.0 * (1 - (x - 12.5) / 2.5);
-  }
-  return 0;
-}
-function bankH(i, u) {
-  const ii = clamp(Math.round(i), 0, NS);
-  const kick = kickerH(ii * STEP, u);
-  const tilt = Math.abs(u) < 14 ? -u * bankAt(ii) : -Math.sign(u) * 14 * bankAt(ii);
-  for (let k = 0; k < OFF.length - 1; k++) {
-    if (u <= OFF[k + 1]) {
-      const a = clamp((u - OFF[k]) / (OFF[k + 1] - OFF[k]), 0, 1);
-      return lerp(BASEH[k] + noiseAt(ii, k), BASEH[k + 1] + noiseAt(ii, k + 1), a) + tilt + kick;
-    }
-  }
-  return BASEH[BASEH.length - 1];
-}
+// ---------------------------------------------------------------- track (shared with the server)
+const { P, T, R, UPV, NS, STEP, START_S, FINISH_S, RUNOUT_END, HALF_W, OFF, KICKERS, frame, mkF, groundH, bankH } = TR;
 
 // terrain mesh
 {
@@ -469,20 +379,19 @@ function nameTag(text, color) {
 }
 
 // ---------------------------------------------------------------- obstacles & pickups
-const obstacles = [];
-const pickups = [];
+const sim = new RaceSim();
+const obstacles = sim.obstacles;
+const pickups = sim.pickups;
 const rockGeos = [0, 1, 2, 3, 4, 5].map((k) => MD.makeRockGeoHQ(k * 7.3 + 1));
 const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, envMapIntensity: 0.6, normalMap: MD.rockNormal(), normalScale: new THREE.Vector2(0.8, 0.8) });
-function makeRock() {
-  const m = new THREE.Mesh(rockGeos[Math.floor(srand() * rockGeos.length)], rockMat);
-  const sc = srange(1.05, 1.45);
-  m.scale.set(sc * srange(0.9, 1.2), sc, sc * srange(0.9, 1.2));
+function makeRock(o) {
+  const m = new THREE.Mesh(rockGeos[o.geo], rockMat);
+  m.scale.set(o.sx, o.sy, o.sz);
   m.position.y = 0.12;
   m.castShadow = true; m.receiveShadow = true;
-  const g = new THREE.Group(); g.add(m); g.userData.r = sc * 1.05;
+  const g = new THREE.Group(); g.add(m);
   return g;
 }
-const makeSnowman = MD.makeSnowman, makePile = MD.makePile, makeGift = MD.makeGift;
 
 function placeObject(obj, s, u, lift = 0) {
   const F = frame(s, mkF());
@@ -490,40 +399,16 @@ function placeObject(obj, s, u, lift = 0) {
   obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(F.r, UP, F.t.clone().negate()));
 }
 
-{
-  let s = 140;
-  const nearKick = (s) => KICKERS.some((k) => s > k - 25 && s < k + 45);
-  while (s < FINISH_S - 70) {
-    if (nearKick(s)) { s += 20; continue; }
-    const u = srange(-HALF_W + 1.5, HALF_W - 1.5);
-    const snowman = srand() < 0.4;
-    const mesh = snowman ? makeSnowman() : makeRock();
-    placeObject(mesh, s, u);
-    if (!snowman) mesh.rotation.y += srand() * 6;
-    scene.add(mesh);
-    obstacles.push({ s, u, mesh, r: snowman ? 0.8 : mesh.userData.r * 0.9, snowman, alive: true });
-    if (srand() < 0.35) {
-      const u2 = clamp(u + (srand() < 0.5 ? -1 : 1) * srange(5, 8), -HALF_W + 1.5, HALF_W - 1.5);
-      const s2 = s + srange(-4, 4);
-      const m2 = makeRock(); placeObject(m2, s2, u2); scene.add(m2);
-      obstacles.push({ s: s2, u: u2, mesh: m2, r: m2.userData.r * 0.9, snowman: false, alive: true });
-    }
-    s += srange(32, 52);
-  }
-  s = 90;
-  while (s < FINISH_S - 40) {
-    const u = srange(-HALF_W + 2, HALF_W - 2);
-    const mesh = makePile(); placeObject(mesh, s, u); scene.add(mesh);
-    pickups.push({ s, u, mesh, kind: 'ammo', cd: 0 });
-    s += srange(55, 85);
-  }
-  s = 200;
-  while (s < FINISH_S - 60) {
-    const u = srange(-HALF_W + 2, HALF_W - 2);
-    const mesh = makeGift(); placeObject(mesh, s, u, 0.9); scene.add(mesh);
-    pickups.push({ s, u, mesh, kind: 'boost', cd: 0 });
-    s += srange(150, 220);
-  }
+for (const o of obstacles) {
+  o.mesh = o.snowman ? MD.makeSnowman() : makeRock(o);
+  placeObject(o.mesh, o.s, o.u);
+  if (!o.snowman) o.mesh.rotation.y += o.yaw;
+  scene.add(o.mesh);
+}
+for (const p of pickups) {
+  p.mesh = p.kind === 'ammo' ? MD.makePile() : MD.makeGift();
+  placeObject(p.mesh, p.s, p.u, p.kind === 'ammo' ? 0 : 0.9);
+  scene.add(p.mesh);
 }
 
 // ---------------------------------------------------------------- particles
@@ -638,65 +523,31 @@ const COLORS = [0xff6a2b, 0x2b7bff, 0x22b573, 0xf2c14e, 0xb44fe0, 0xe2343f, 0x19
 const RIDER = [['you', 0x2a6fdb, 0xf2c14e], ['nimal', 0xe2343f, 0xf2c14e], ['priya', 0x22b573, 0xffffff], ['jake', 0x2b3a55, 0xff6a2b], ['lena', 0xb44fe0, 0xffffff], ['kenji', 0x19b8c4, 0xe2343f], ['ana', 0xf26fb1, 0x2b7bff], ['omar', 0x1f8a5b, 0xf2c14e]];
 const NAMES = ['You', 'Nimal', 'Priya', 'Jake', 'Lena', 'Kenji', 'Ana', 'Omar'];
 const FLAGS = ['LK', 'LK', 'IN', 'US', 'DE', 'JP', 'BR', 'AE'];
-const racers = [];
+const racers = sim.racers;
 for (let k = 0; k < 8; k++) {
-  const mesh = makeSleighHQ(COLORS[k], RIDER[k][1], k + 1, { look: LOOKS[RIDER[k][0]], scarf: RIDER[k][2] });
-  if (k > 0) mesh.add(nameTag(NAMES[k], '#' + COLORS[k].toString(16).padStart(6, '0')));
-  scene.add(mesh);
-  racers.push({ k, name: NAMES[k], flag: FLAGS[k], color: COLORS[k], mesh, player: k === 0 });
+  const r = makeRacer(k, NAMES[k], FLAGS[k], k === 0 ? 'input' : 'ai', k === 0);
+  r.mesh = makeSleighHQ(COLORS[k], RIDER[k][1], k + 1, { look: LOOKS[RIDER[k][0]], scarf: RIDER[k][2] });
+  if (k > 0) r.mesh.add(nameTag(NAMES[k], '#' + COLORS[k].toString(16).padStart(6, '0')));
+  r.color = COLORS[k]; r.player = k === 0;
+  scene.add(r.mesh);
+  racers.push(r);
 }
 const player = racers[0];
-const balls = [];
+const ballMeshes = new Map();
 const ballGeo = new THREE.SphereGeometry(0.24, 12, 10);
 const ballMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, normalMap: MD.objSnowNormal(), emissive: 0x9fd0ff, emissiveIntensity: 0.15 });
 
 function resetRace() {
-  const grid = [[-7.5, 0], [-2.5, 0], [2.5, 0], [7.5, 0], [-7.5, -7], [-2.5, -7], [2.5, -7], [7.5, -7]];
-  const order = [5, 0, 1, 2, 3, 4, 6, 7];
-  racers.forEach((r, j) => {
-    const gp = grid[order[j]];
-    r.s = START_S + gp[1];
-    r.u = gp[0];
-    r.vs = 0; r.vu = 0; r.v = 0;          // velocity in track frame (m/s)
-    r.psi = 0; r.spinW = 0;               // heading vs track tangent, extra yaw rate from hits
-    r.y = groundH(r.s, r.u); r.vy = 0; r.air = false; r.airT = 0;
-    r.slip = 0; r.brake = 0; r.wobble = 0;
-    r.dragMul = r.player ? 1 : rand(0.97, 1.05);
-    r.skill = r.player ? 1 : rand(0.97, 1.08); r.pickU = undefined;
-    r.steer = 0;
-    r.stun = 0;
-    r.boost = 0;
-    r.ammo = r.player ? 2 : 1;
-    r.cd = rand(1.5, 4);
-    r.targetU = r.u;
-    r.finished = false; r.finishTime = 0; r.stopped = false;
-    finT = 0;
-    r.hitCd = 0;
-    r.hits = 0;
-    const rig = r.mesh.userData.rig;
-    rig.rotation.set(0, 0, 0); rig.rotation.order = 'YXZ';
-  });
-  balls.forEach((b) => scene.remove(b.mesh));
-  balls.length = 0;
-  obstacles.forEach((o) => { o.alive = true; o.mesh.visible = true; });
-  pickups.forEach((p) => { p.cd = 0; p.mesh.visible = true; });
-  raceTime = 0;
+  sim.reset();
+  finT = 0;
+  for (const r of racers) { const rig = r.mesh.userData.rig; rig.rotation.set(0, 0, 0); rig.rotation.order = 'YXZ'; }
+  ballMeshes.forEach((m) => scene.remove(m));
+  ballMeshes.clear();
+  obstacles.forEach((o) => { o.mesh.visible = true; });
+  pickups.forEach((p) => { p.mesh.visible = true; });
 }
 
-function throwBall(r) {
-  if (r.ammo <= 0 || r.stun > 0) return false;
-  r.ammo--; window.__throws = (window.__throws || 0) + 1;
-  if (r.mesh.userData.rider) triggerThrow(r.mesh.userData.rider);
-  if (r.player) sfx.throw(1);
-  const mesh = new THREE.Mesh(ballGeo, ballMat);
-  mesh.castShadow = true;
-  scene.add(mesh);
-  const c = Math.cos(r.psi), sn = Math.sin(r.psi), V0 = 30;
-  // aim along the slope ahead (a real throw is aimed at the target, not at the horizon)
-  const bvs = r.vs + V0 * c, slope = (groundH(r.s + 12, r.u) - groundH(r.s, r.u)) / 12;
-  balls.push({ s: r.s + c * 1.9, u: r.u + sn * 1.9, y: r.y + 2.2, vs: bvs, vu: r.vu + V0 * sn, vy: slope * bvs + 2.2, life: 1.8, owner: r, mesh });
-  return true;
-}
+const throwBall = (r) => !!sim.throwBall(r);
 
 // ---------------------------------------------------------------- HUD
 const $ = (id) => document.getElementById(id);
@@ -760,7 +611,7 @@ function updateHud() {
   const rk = ranking();
   const place = rk.indexOf(player) + 1;
   posEl.innerHTML = `<b>${place}<sup>${ord(place).replace(/\d+/, '')}</sup></b><span>of 8</span>`;
-  timeEl.textContent = fmt(raceTime);
+  timeEl.textContent = fmt(sim.time);
   $('spd').innerHTML = `${Math.round(player.v * 3.6)}<small>km/h</small>`;
   $('spd').classList.toggle('drift', player.slip > 3);
   ammoEl.innerHTML = [0, 1, 2].map((i) => `<i class="${i < player.ammo ? 'on' : ''}"></i>`).join('');
@@ -812,7 +663,7 @@ if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch'
 
 // ---------------------------------------------------------------- game state
 let state = 'menu';
-let raceTime = 0, countdown = 0, menuAngle = 0, endTimer = 0;
+let countdown = 0, menuAngle = 0, endTimer = 0;
 function startCountdown() {
   initAudio();
   resetRace();
@@ -825,8 +676,6 @@ function startCountdown() {
 }
 
 function finishRacer(r) {
-  r.finished = true;
-  r.finishTime = raceTime;
   if (r.player) {
     const place = ranking().indexOf(r) + 1;
     toast(place === 1 ? 'You win!' : ord(place) + ' place', '#fff');
@@ -839,7 +688,7 @@ function finishRacer(r) {
 
 function showResults() {
   state = 'results';
-  racers.forEach((r) => { if (!r.finished) { r.finishTime = raceTime + (FINISH_S - r.s) / Math.max(20, r.v); } });
+  racers.forEach((r) => { if (!r.finished) { r.finishTime = sim.time + (FINISH_S - r.s) / Math.max(20, r.v); } });
   const rk = [...racers].sort((a, b) => a.finishTime - b.finishTime);
   const pts = [100, 80, 65, 50, 40, 30, 20, 10];
   const place = rk.indexOf(player) + 1;
@@ -864,268 +713,85 @@ function showResults() {
   orbit = 0;
 }
 
-// ---------------------------------------------------------------- simulation
+// ---------------------------------------------------------------- simulation (shared) + effects
 const F = mkF(), F2 = mkF();
-const tmpQ = new THREE.Quaternion(), tmpM = new THREE.Matrix4(), tmpV = new V();
+const tmpM = new THREE.Matrix4(), tmpV = new V();
+/** world position of a point on the course, h metres above the course centreline height */
+function at(s, u, y) { frame(s, F2); return F2.p.clone().addScaledVector(F2.r, u).setY(y); }
 
-// physics constants
-const DRAG = 0.00072;          // air drag (per metre)
-const MU_ROAD = 0.02, MU_POWDER = 0.06, MU_BRAKE = 0.3;   // runner friction along the runners
-const GRIP_ROAD = 1.6, GRIP_POWDER = 0.9;                  // sideways grip of the runners (x g)
-const WALL = 12.7;             // fence line
-
-function maxCornerSpeed(kap) {
-  const lat = (GRIP_ROAD * 0.5 + Math.min(0.27, Math.abs(kap) * 20)) * G * 0.88;
-  return Math.sqrt(lat / Math.max(1e-4, Math.abs(kap)));
-}
-function aiThink(r, dt) {
-  const sp = Math.max(6, Math.hypot(r.vs, r.vu));
-  const lookObs = 16 + sp * 1.1;
-  // score candidate lanes: obstacles ahead, slower racers, distance to move
-  let best = r.targetU, bestCost = 1e9;
-  for (let cand = -HALF_W + 1.2; cand <= HALF_W - 1.2; cand += 0.8) {
-    let cost = Math.abs(cand - r.u) * 0.12 + Math.abs(cand - r.targetU) * 0.06 + Math.abs(cand) * 0.02;
-    for (const o of obstacles) {
-      if (!o.alive) continue;
-      const ds = o.s - r.s;
-      if (ds < 2 || ds > lookObs) continue;
-      const clear = Math.abs(o.u - cand) - (o.r + 1.4);
-      if (clear < 0) cost += 8 + 10 * (1 - ds / lookObs);
-      else if (clear < 1.2) cost += (1.2 - clear) * 2;
-      // can we get there in time?
-      const tReach = ds / sp, need = Math.abs(cand - r.u);
-      if (clear < 0.5 && need > tReach * sp * 0.35) cost += 6;
+function handleEvent(e) {
+  switch (e.t) {
+    case 'throw': {
+      window.__throws = (window.__throws || 0) + 1;
+      if (e.r.mesh.userData.rider) triggerThrow(e.r.mesh.userData.rider);
+      if (e.r.player) sfx.throw(1);
+      const mesh = new THREE.Mesh(ballGeo, ballMat);
+      mesh.castShadow = true;
+      scene.add(mesh); ballMeshes.set(e.ball.id, mesh);
+      break;
     }
-    for (const o of racers) {
-      if (o === r) continue;
-      const ds = o.s - r.s;
-      if (ds > 1 && ds < 18 && Math.abs(o.u - cand) < 2 && o.v < r.v + 1.5) cost += 2.5;
+    case 'hit': {
+      window.__hits = (window.__hits || 0) + 1;
+      const hit = e.target, by = e.by;
+      burst(at(e.ball.s, e.ball.u, e.ball.y), 30, 5);
+      if (hit.player || by.player) sfx.hit(1);
+      feed(`${who(by)} hit ${who(hit)} with a snowball`);
+      if (hit.player) { toast('Hit!', '#ffffff'); shake = 0.45; }
+      if (by.player) toast('Nice shot', '#ffffff');
+      break;
     }
-    if (r.pickU !== undefined && Math.abs(cand - r.pickU) < 1) cost -= 1.5;
-    if (cost < bestCost) { bestCost = cost; best = cand; }
-  }
-  if (Math.random() < dt * 0.5) {
-    r.pickU = undefined;
-    for (const p of pickups) { const ds = p.s - r.s; if (p.cd <= 0 && ds > 20 && ds < 70) { r.pickU = p.u; break; } }
-  }
-  r.targetU = lerp(r.targetU, best, 1 - Math.exp(-dt * 6));
-  // brake before corners that are too fast to hold
-  let brake = 0;
-  for (let ahead = 5; ahead < 10 + sp * 2.2; ahead += 6) {
-    const vmax = maxCornerSpeed(curvAt(r.s + ahead)) * (r.skill || 1);
-    const decel = (MU_ROAD + MU_BRAKE) * G;
-    if (sp * sp - vmax * vmax > 2 * decel * ahead * 0.9) { brake = 1; break; }
-  }
-  r.brake = brake;
-  // heading controller: aim at the target line, damp sideways drift, lean into curves
-  const look = 14 + sp * 0.35;
-  const kap = curvAt(r.s + sp * 0.4);
-  const psiD = clamp(Math.atan2(r.targetU - r.u, look) - (r.vu / sp) * 0.9 + kap * sp * 0.55, -0.5, 0.5);
-  r.steer = clamp((psiD - r.psi) * 4, -1, 1);
-  // throw at whoever is lined up ahead
-  r.cd -= dt;
-  if (r.cd <= 0 && r.ammo > 0) {
-    for (const o of racers) {
-      if (o === r || o.finished) continue;
-      const ds = o.s - r.s;
-      if (ds > 6 && ds < 34 && Math.abs(o.u - (r.u + Math.sin(r.psi) * ds)) < 1.6) {
-        if (throwBall(r)) r.cd = rand(2.5, 6);
-        break;
+    case 'ballGone': {
+      const m = ballMeshes.get(e.ball.id);
+      if (m) { if (!e.hit) burst(m.position, 8, 2); scene.remove(m); ballMeshes.delete(e.ball.id); }
+      break;
+    }
+    case 'wall':
+      burst(at(e.r.s, e.r.u, e.r.y + 0.6), 14, 3);
+      if (e.r.player) shake = Math.max(shake, 0.3);
+      break;
+    case 'land':
+      if (e.impact < -9) {
+        burst(at(e.r.s, e.r.u, e.r.y + 0.2), 26, 4);
+        if (e.r.player) { shake = Math.max(shake, clamp(-e.impact * 0.04, 0.15, 0.6)); if (e.loss > 0.08) toast('Hard landing', '#ffffff'); }
       }
-    }
-  }
-  // rubber band through drag (a tuck vs sitting up)
-  const gap = r.s - player.s;
-  r.band = gap < -70 ? 0.86 : gap < -30 ? 0.93 : gap > 100 ? 1.12 : gap > 50 ? 1.05 : 1;
-}
-
-const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-const near = (s) => clamp(1 - Math.abs(s - player.s) / 70, 0, 1);
-
-function physics(r, dt, racing) {
-  const active = racing || r.finished || state === 'results';
-  const gh = groundH(r.s, r.u);
-  if (!active) { r.y = gh; r.vy = 0; r.v = 0; return; }
-
-  const c = Math.cos(r.psi), sn = Math.sin(r.psi);
-  const sp = Math.hypot(r.vs, r.vu);
-  const offroad = Math.abs(r.u) > HALF_W;
-  const brake = r.finished ? 0 : r.brake;
-
-  // ---- runner friction & grip (only when touching snow)
-  if (!r.air) {
-    let vl = r.vs * c + r.vu * sn;      // along the runners
-    let vt = -r.vs * sn + r.vu * c;     // across the runners
-    const mu = (offroad ? MU_POWDER : MU_ROAD) + brake * MU_BRAKE;
-    vl -= Math.sign(vl) * Math.min(Math.abs(vl), mu * G * dt);
-    const grip = (offroad ? GRIP_POWDER : GRIP_ROAD) * (1 + brake * 0.25) * (r.stun > 0 ? 0.45 : 1);
-    const maxT = grip * G * dt;
-    vt -= clamp(vt, -maxT, maxT);
-    r.slip = Math.abs(vt);
-    r.vs = vl * c - vt * sn;
-    r.vu = vl * sn + vt * c;
-  } else r.slip = 0;
-
-  // ---- external forces
-  let as = 0, au = 0;
-  if (!r.air) {
-    const hS = (groundH(r.s + 0.6, r.u) - groundH(r.s - 0.6, r.u)) / 1.2;   // slope along the track
-    const hU = (groundH(r.s, r.u + 0.4) - groundH(r.s, r.u - 0.4)) / 0.8;   // slope across (banking, side walls)
-    as -= G * hS; au -= G * hU;
-  }
-  const k = DRAG * r.dragMul * (r.band || 1);
-  as -= k * sp * r.vs; au -= k * sp * r.vu;
-  const kap = curvAt(r.s);
-  as += kap * r.vs * r.vu;           // track frame rotating under us
-  au -= kap * r.vs * r.vs * 0.5;     // corners push you outward (softened for fun)
-  let thrust = 0;
-  if (racing && !r.finished && sp < 34) thrust += 9 * (1 - sp / 34);   // push & tuck: quick start, never sluggish
-  if (r.boost > 0) thrust += 13;
-  if (!r.air) { as += thrust * c; au += thrust * sn; }
-  r.vs += as * dt; r.vu += au * dt;
-
-  // ---- heading (yaw)
-  const spN = Math.hypot(r.vs, r.vu);
-  const steerable = r.stun <= 0;
-  const yaw = (steerable ? r.steer : 0) * (2.1 + brake * 0.8) * (r.air ? 0.5 : 1);
-  const beta = spN > 2 ? Math.atan2(r.vu, r.vs) : r.psi;
-  const align = r.air ? 0 : 3.5;
-  r.psi = clamp(wrapA(r.psi + (yaw + r.spinW + wrapA(beta - r.psi) * align - kap * r.vs) * dt), -0.7, 0.7);
-  r.spinW *= Math.exp(-dt * 6);
-  if (!r.air && Math.abs(r.steer) < 0.15) r.psi -= wrapA(r.psi) * Math.min(1, dt * 2.5);   // auto-straighten
-  if (spN < 7 && !r.air) r.psi -= r.psi * Math.min(1, dt * 2.5);
-
-  // ---- after the finish: ease down along the run-out, then glide to a stop
-  if (r.finished) {
-    const dist = r.s - FINISH_S, R = RUNOUT_END - FINISH_S;
-    const vt = dist < R - 45 ? lerp(26, 13, clamp(dist / (R - 45), 0, 1)) : Math.max(0, 13 * (RUNOUT_END - r.s) / 45);
-    const vv = Math.hypot(r.vs, r.vu);
-    if (vv > 0.05) { const f = lerp(vv, vt, 1 - Math.exp(-dt * 1.3)) / vv; r.vs *= f; r.vu *= f; }
-    if (vt < 3 && !r.stopped && vv < 4) { r.stopped = true; frame(r.s, F2); burst(F2.p.clone().addScaledVector(F2.r, r.u).addScaledVector(UP, r.y - F2.p.y + 0.4), 40, 4); }
-  }
-  // ---- top speed cap (keeps pack shunts from launching anyone)
-  { const vv = Math.hypot(r.vs, r.vu), cap = r.boost > 0 ? 60 : 53; if (vv > cap) { r.vs *= cap / vv; r.vu *= cap / vv; } }
-  // ---- integrate position
-  r.s += r.vs * dt;
-  r.u += r.vu * dt;
-  r.v = Math.hypot(r.vs, r.vu);
-
-  // ---- fences
-  if (Math.abs(r.u) > WALL) {
-    const sg = Math.sign(r.u);
-    r.u = sg * WALL;
-    if (r.vu * sg > 0) {
-      const imp = Math.abs(r.vu);
-      if (imp > 3) r.nWall = (r.nWall || 0) + 1;
-      r.vu = -r.vu * 0.1; r.vs *= 0.985;
-      r.psi *= 0.5;
-      if (imp > 4) { frame(r.s, F2); burst(F2.p.clone().addScaledVector(F2.r, r.u).addScaledVector(UP, r.y - F2.p.y + 0.6), 14, 3); if (r.player) shake = Math.max(shake, 0.3); }
-    }
-  }
-
-  // ---- vertical: ground following, take-off, flight, landing
-  const nh = groundH(r.s, r.u);
-  if (r.air) {
-    r.vy -= G * dt;
-    r.y += r.vy * dt;
-    r.airT += dt;
-    if (r.y <= nh) {
-      const gvy = (nh - groundH(r.s - r.vs * dt, r.u - r.vu * dt)) / dt;
-      const impact = r.vy - gvy;
-      r.y = nh; r.air = false;
-      r.vy = gvy;
-      if (impact < -9) {
-        const loss = clamp((-impact - 9) * 0.015, 0, 0.1);
-        r.vs *= 1 - loss; r.vu *= 1 - loss;
-        frame(r.s, F2); burst(F2.p.clone().addScaledVector(F2.r, r.u).addScaledVector(UP, nh - F2.p.y + 0.2), 26, 4);
-        if (r.player) { shake = Math.max(shake, clamp(-impact * 0.04, 0.15, 0.6)); if (loss > 0.08) toast('Hard landing', '#ffffff'); }
-      }
-      if (r.player && r.airT > 0.7) toast(`Air ${r.airT.toFixed(1)}s`, '#ffffff');
-      r.airT = 0;
-    }
-  } else {
-    const gvy = (nh - r.y) / dt;
-    if (r.vy - gvy > 2.6 && spN > 12) { r.air = true; r.airT = 0; r.y += r.vy * dt; }
-    else { r.vy = gvy; r.y = nh; }
-  }
-
-  r.stun = Math.max(0, r.stun - dt);
-  r.boost = Math.max(0, r.boost - dt);
-  r.hitCd = Math.max(0, r.hitCd - dt);
-}
-
-function collideObstacles(r) {
-  if (r.hitCd > 0) return;
-  for (const o of obstacles) {
-    if (!o.alive) continue;
-    if (o.s - r.s > 6 || o.s - r.s < -3) continue;
-    if (r.y - groundH(o.s, o.u) > (o.snowman ? 2.4 : 1.3)) continue;        // flying over it
-    // sleigh = capsule along its heading, 2.6m long
-    const c = Math.cos(r.psi), sn = Math.sin(r.psi);
-    const ds = o.s - r.s, du = o.u - r.u;
-    const t = clamp(ds * c + du * sn, -1.3, 4.3);
-    const cs = r.s + c * t, cu = r.u + sn * t;
-    let ns = cs - o.s, nu = cu - o.u;
-    const d = Math.hypot(ns, nu), rad = o.r + 0.5;
-    if (d >= rad) continue;
-    ns /= d || 1; nu /= d || 1;
-    frame(o.s, F2);
-    const at = F2.p.clone().addScaledVector(F2.r, o.u).addScaledVector(UP, groundH(o.s, o.u) - F2.p.y + 1);
-    if (o.snowman) {
-      o.alive = false; o.mesh.visible = false;
-      r.vs *= 0.85; r.vu *= 0.8; r.wobble = 0.4;
-      burst(at, 50, 7); if (r.player) sfx.smash(0.8);
-      if (r.player) { toast('Snowman', '#ffffff'); shake = Math.max(shake, 0.4); feed(`${who(r)} smashed a snowman`); }
-    } else {
-      // push out and bounce off the rock
-      r.s += ns * (rad - d); r.u += nu * (rad - d);
-      const vn = r.vs * ns + r.vu * nu;
-      if (vn < 0) { r.vs -= 1.1 * vn * ns; r.vu -= 1.1 * vn * nu; }
-      r.vs = Math.max(r.vs * 0.7, 14); r.vu *= 0.5;
-      r.wobble = 0.6;
-      burst(at, 30, 5); if (r.player) sfx.crash(0.8);
-      r.nRock = (r.nRock || 0) + 1;
-      if (r.player) { toast('Oof!', '#ffffff'); shake = Math.max(shake, 0.55); feed(`${who(r)} hit a rock`); }
-    }
-    r.hitCd = 0.5;
-    break;
+      if (e.r.player && e.airT > 0.7) toast(`Air ${e.airT.toFixed(1)}s`, '#ffffff');
+      break;
+    case 'snowman':
+      e.o.mesh.visible = false;
+      burst(at(e.o.s, e.o.u, groundH(e.o.s, e.o.u) + 1), 50, 7);
+      if (e.r.player) { sfx.smash(0.8); toast('Snowman', '#ffffff'); shake = Math.max(shake, 0.4); feed(`${who(e.r)} smashed a snowman`); }
+      break;
+    case 'rock':
+      burst(at(e.o.s, e.o.u, groundH(e.o.s, e.o.u) + 1), 30, 5);
+      if (e.r.player) { sfx.crash(0.8); toast('Oof!', '#ffffff'); shake = Math.max(shake, 0.55); feed(`${who(e.r)} hit a rock`); }
+      break;
+    case 'pickup':
+      e.p.mesh.visible = false;
+      burst(at(e.p.s, e.p.u, groundH(e.p.s, e.p.u) + 1), 16, 4);
+      if (e.r.player) { if (e.p.kind === 'ammo') { toast('+3 snowballs', '#ffffff'); sfx.pickup(); } else { toast('Boost', '#ffffff'); sfx.boost(); } }
+      break;
+    case 'bump':
+      if ((e.a.player || e.b.player) && -e.rel > 2) { shake = Math.max(shake, clamp(-e.rel * 0.05, 0.1, 0.4)); if (-e.rel > 6) toast('Bump!', '#fff'); }
+      break;
+    case 'finish': finishRacer(e.r); break;
+    case 'stopped': burst(at(e.r.s, e.r.u, e.r.y + 0.4), 40, 4); break;
   }
 }
 
 function step(dt) {
-  if (state === 'race') raceTime += dt;
-  const racing = state === 'race';
+  sim.phase = state === 'race' ? 'race' : state === 'results' ? 'after' : 'grid';
+  // local input
+  player.control = window.__auto ? 'ai' : 'input';
+  let s = 0;
+  if (keys.ArrowLeft || keys.KeyA) s -= 1;
+  if (keys.ArrowRight || keys.KeyD) s += 1;
+  if (touchSteer) s = touchSteer;
+  player.inSteer = s;
+  player.inBrake = !!(keys.ArrowDown || keys.KeyS || touchBrake);
+  sim.step(dt);
+  for (const e of sim.drain()) handleEvent(e);
+
   for (const r of racers) {
-    if (racing && !r.finished) {
-      if (r.player && !window.__auto) {
-        let s = 0;
-        if (keys.ArrowLeft || keys.KeyA) s -= 1;
-        if (keys.ArrowRight || keys.KeyD) s += 1;
-        if (touchSteer) s = touchSteer;
-        r.steer = lerp(r.steer, s, 1 - Math.exp(-dt * 12));
-        r.brake = (keys.ArrowDown || keys.KeyS || touchBrake) ? 1 : 0;
-      } else aiThink(r, dt);
-    } else if (r.finished || state === 'results') {
-      r.cd = 99; aiThink(r, dt);
-      const lane = clamp((r.k - 3.5) * 1.6, -6, 6);
-      r.targetU = lerp(r.targetU, lane, 1 - Math.exp(-dt * 1.5));
-    }
-    physics(r, dt, racing);
-    if (racing && !r.finished && r.s >= FINISH_S) finishRacer(r);
-    if (racing) collideObstacles(r);
-
-    if (racing) {
-      for (const p of pickups) {
-        if (p.cd > 0) continue;
-        if (p.s - r.s > -2 && p.s - r.s < 4.6 && Math.abs(p.u - r.u) < 1.8 && r.y - groundH(p.s, p.u) < 2.2) {
-          if (p.kind === 'ammo') { if (r.ammo >= 3) continue; r.ammo = 3; if (r.player) { toast('+3 snowballs', '#ffffff'); sfx.pickup(); } }
-          else { r.boost = 1.6; if (r.player) { toast('Boost', '#ffffff'); sfx.boost(); } }
-          p.cd = 4; p.mesh.visible = false;
-          frame(p.s, F2); burst(F2.p.clone().addScaledVector(F2.r, p.u).addScaledVector(UP, groundH(p.s, p.u) - F2.p.y + 1), 16, 4);
-        }
-      }
-    }
-
     // ---- place mesh from physics state
     frame(r.s, F);
     r.mesh.position.copy(F.p).addScaledVector(F.r, r.u);
@@ -1137,7 +803,6 @@ function step(dt) {
     const pitchT = r.air ? Math.atan2(r.vy, Math.max(5, r.v)) * 0.8 : Math.atan(hS);
     const hU = (groundH(r.s, r.u + 0.6) - groundH(r.s, r.u - 0.6)) / 1.2;
     const rollT = -Math.atan(hU) * 0.9 - r.steer * 0.12 - clamp(r.slip * 0.03, 0, 0.12) * Math.sign(r.steer || 1);
-    r.wobble = Math.max(0, (r.wobble || 0) - dt);
     rig.rotation.y = -r.psi + Math.sin(r.wobble * 30) * r.wobble * 0.5;
     rig.rotation.x = lerp(rig.rotation.x, pitchT, 1 - Math.exp(-dt * (r.air ? 3 : 14)));
     rig.rotation.z = lerp(rig.rotation.z, rollT, 1 - Math.exp(-dt * 10));
@@ -1153,65 +818,15 @@ function step(dt) {
       }
     }
   }
-
-  // ---- sleigh-to-sleigh collisions with momentum (equal mass, restitution 0.35)
-  if (racing) {
-    for (let i = 0; i < racers.length; i++) for (let j = i + 1; j < racers.length; j++) {
-      const a = racers[i], b = racers[j];
-      if (Math.abs(a.y - b.y) > 1.5) continue;
-      const ds = b.s - a.s, du = b.u - a.u;
-      const ox = 1.55 - Math.abs(du), oy = 5.9 - Math.abs(ds);
-      // (gentle, arcade bumps)
-      if (ox <= 0 || oy <= 0) continue;
-      let ns = 0, nu = 0, pen;
-      if (ox < oy * 0.55) { nu = du === 0 ? 1 : Math.sign(du); pen = ox; } else { ns = Math.sign(ds) || 1; pen = oy; }
-      a.s -= ns * pen / 2; a.u -= nu * pen / 2; b.s += ns * pen / 2; b.u += nu * pen / 2;
-      const rel = (b.vs - a.vs) * ns + (b.vu - a.vu) * nu;
-      if (rel < 0) {
-        const j2 = -(1 + 0.1) * rel / 2;
-        a.vs -= j2 * ns; a.vu -= j2 * nu; b.vs += j2 * ns; b.vu += j2 * nu;
-        const tw = clamp(-rel * 0.18, 0, 2.5);
-
-        if ((a.player || b.player) && -rel > 2) { shake = Math.max(shake, clamp(-rel * 0.05, 0.1, 0.4)); if (-rel > 6) toast('Bump!', '#fff'); }
-      }
-      a.u = clamp(a.u, -WALL, WALL); b.u = clamp(b.u, -WALL, WALL);
-    }
-  }
-
-  // ---- snowballs: real arcs
-  for (let i = balls.length - 1; i >= 0; i--) {
-    const b = balls[i];
-    b.vy -= G * dt;
-    b.s += b.vs * dt; b.u += b.vu * dt; b.y += b.vy * dt;
-    b.life -= dt;
+  for (const b of sim.balls) {
+    const m = ballMeshes.get(b.id);
+    if (!m) continue;
     frame(b.s, F);
-    b.mesh.position.copy(F.p).addScaledVector(F.r, b.u); b.mesh.position.y = b.y;
-    let hit = null;
-    for (const r of racers) {
-      if (r === b.owner || r.finished) continue;
-      const rel = b.s - r.s;
-      if (rel > -1.7 && rel < 4.6 && Math.abs(r.u - b.u) < 1.0 && b.y > r.y - 0.2 && b.y < r.y + 2.6) { hit = r; break; }
-    }
-    if (hit) {
-      window.__hits = (window.__hits || 0) + 1;
-      const side = Math.sign(b.u - hit.u) || 1;
-      hit.vs = Math.max(hit.vs - 6, 12); hit.vu -= side * 1.2;
-      hit.wobble = 0.8;
-      b.owner.hits = (b.owner.hits || 0) + 1;
-      burst(b.mesh.position, 30, 5);
-      if (hit.player || b.owner.player) sfx.hit(1);
-      feed(`${who(b.owner)} hit ${who(hit)} with a snowball`);
-      if (hit.player) { toast('Hit!', '#ffffff'); shake = 0.45; }
-      if (b.owner.player) toast('Nice shot', '#ffffff');
-    }
-    const gnd = groundH(b.s, b.u);
-    if (!hit) { const why = b.life <= 0 ? 'life' : b.y < gnd + 0.15 ? 'ground' : Math.abs(b.u) > WALL + 1 ? 'wall' : null; if (why) { window.__miss = window.__miss || {}; window.__miss[why] = (window.__miss[why] || 0) + 1; } }
-    if (hit || b.life <= 0 || b.y < gnd + 0.15 || Math.abs(b.u) > WALL + 1) { if (!hit) burst(b.mesh.position, 8, 2); scene.remove(b.mesh); balls.splice(i, 1); }
+    m.position.copy(F.p).addScaledVector(F.r, b.u); m.position.y = b.y;
   }
-
   const t = performance.now() * 0.001;
   for (const p of pickups) {
-    if (p.cd > 0) { p.cd -= dt; if (p.cd <= 0) p.mesh.visible = true; }
+    if (p.cd <= 0 && !p.mesh.visible) p.mesh.visible = true;
     if (p.kind === 'boost') { const sp = p.mesh.userData.spin; sp.rotation.y = t * 2; sp.position.y = Math.sin(t * 3 + p.s) * 0.2; }
   }
 }
@@ -1360,7 +975,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__game = { racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
+window.__game = { simCore: sim, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
   for (let t = 0; t < sec; t += 1 / 30) {
     if (state === 'countdown') { countdown -= 1 / 30; if (countdown <= 0) state = 'race'; }
     if (state === 'race' && endTimer > 0) { endTimer -= 1 / 30; if (endTimer <= 0) { showResults(); break; } }
