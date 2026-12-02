@@ -7,6 +7,9 @@ import { LOOKS, animateRiderHQ, triggerThrow } from '../models/rider.js';
 import { animateReindeer } from '../models/reindeer.js';
 import * as TR from '../shared/track.ts';
 import { RaceSim, makeRacer } from '../shared/sim.ts';
+import { Net } from './net.ts';
+import { cleanName, SNAP_HZ } from '../shared/protocol.ts';
+import { wireRacer, wireBall } from '../shared/wire.ts';
 import { initAudio, sfx, updateAudio, setMuted, isMuted, suspendAudio } from './audio.js';
 
 // ---------------------------------------------------------------- helpers
@@ -527,12 +530,26 @@ const racers = sim.racers;
 for (let k = 0; k < 8; k++) {
   const r = makeRacer(k, NAMES[k], FLAGS[k], k === 0 ? 'input' : 'ai', k === 0);
   r.mesh = makeSleighHQ(COLORS[k], RIDER[k][1], k + 1, { look: LOOKS[RIDER[k][0]], scarf: RIDER[k][2] });
-  if (k > 0) r.mesh.add(nameTag(NAMES[k], '#' + COLORS[k].toString(16).padStart(6, '0')));
   r.color = COLORS[k]; r.player = k === 0;
   scene.add(r.mesh);
   racers.push(r);
 }
-const player = racers[0];
+let player = racers[0];
+/** names, flags and who is who: solo = you in slot 0 + 7 bots; online = what the server says */
+function setRoster(list, you) {
+  for (const r of racers) {
+    const info = list[r.k];
+    r.name = info.name; r.flag = info.flag; r.human = info.human;
+    r.player = r.k === you;
+    r.control = r.player ? 'input' : online ? 'remote' : 'ai';
+    if (r.tag) { r.mesh.remove(r.tag); r.tag.material.map.dispose(); r.tag.material.dispose(); r.tag = null; }
+    if (!r.player) { r.tag = nameTag(info.name, '#' + r.color.toString(16).padStart(6, '0')); r.mesh.add(r.tag); }
+  }
+  player = racers[you];
+}
+const SOLO = NAMES.map((name, k) => ({ k, name, flag: FLAGS[k], human: k === 0 }));
+let online = false;
+setRoster(SOLO, 0);
 const ballMeshes = new Map();
 const ballGeo = new THREE.SphereGeometry(0.24, 12, 10);
 const ballMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, normalMap: MD.objSnowNormal(), emissive: 0x9fd0ff, emissiveIntensity: 0.15 });
@@ -625,8 +642,8 @@ let touchSteer = 0, touchBrake = false;
 window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (['Space', 'ArrowUp', 'KeyW'].includes(e.code)) { e.preventDefault(); if (state === 'race' && !player.finished && throwBall(player)) feed(`${who(player)} threw a snowball`); }
-  if (e.code === 'Enter' && state === 'menu') startCountdown();
-  if (e.code === 'Enter' && state === 'results') { results.classList.add('hide'); startCountdown(); }
+  if (e.code === 'Enter' && state === 'menu' && document.activeElement?.tagName !== 'INPUT') quickRace();
+  if (e.code === 'Enter' && state === 'results') raceAgain();
 });
 window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 function holdBtn(id, val) {
@@ -647,10 +664,10 @@ holdBtn('right', 1);
   bb.addEventListener('pointerdown', on); bb.addEventListener('pointerup', off); bb.addEventListener('pointercancel', off); bb.addEventListener('pointerleave', off);
 }
 $('throw').addEventListener('pointerdown', (e) => { e.preventDefault(); if (state === 'race' && !player.finished && throwBall(player)) feed(`${who(player)} threw a snowball`); });
-$('play').addEventListener('click', () => startCountdown());
+
 $('menu').addEventListener('pointerdown', () => initAudio(), { once: true });
-$('again').addEventListener('click', () => { results.classList.add('hide'); startCountdown(); });
-$('toMenu').addEventListener('click', () => { results.classList.add('hide'); resetRace(); state = 'menu'; menu.classList.remove('hide'); });
+
+
 if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
 {
   const mb = $('mute');
@@ -663,8 +680,9 @@ if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch'
 
 // ---------------------------------------------------------------- game state
 let state = 'menu';
-let countdown = 0, menuAngle = 0, endTimer = 0;
+let countdown = 0, menuAngle = 0, endTimer = 0, waitingShown = false;
 function startCountdown() {
+  waitingShown = false;
   initAudio();
   resetRace();
   state = 'countdown';
@@ -676,6 +694,7 @@ function startCountdown() {
 }
 
 function finishRacer(r) {
+  if (online && r.player) net.send({ t: 'fin', time: r.finishTime });
   if (r.player) {
     const place = ranking().indexOf(r) + 1;
     toast(place === 1 ? 'You win!' : ord(place) + ' place', '#fff');
@@ -688,8 +707,14 @@ function finishRacer(r) {
 
 function showResults() {
   state = 'results';
-  racers.forEach((r) => { if (!r.finished) { r.finishTime = sim.time + (FINISH_S - r.s) / Math.max(20, r.v); } });
-  const rk = [...racers].sort((a, b) => a.finishTime - b.finishTime);
+  let rk;
+  if (online && serverResults) {
+    for (const x of serverResults) { const r = racers[x.k]; if (!(r.player && r.finished)) r.finishTime = x.time; }
+    rk = serverResults.map((x) => racers[x.k]).sort((a, b) => a.finishTime - b.finishTime);
+  } else {
+    racers.forEach((r) => { if (!r.finished) { r.finishTime = sim.time + (FINISH_S - r.s) / Math.max(20, r.v); } });
+    rk = [...racers].sort((a, b) => a.finishTime - b.finishTime);
+  }
   const pts = [100, 80, 65, 50, 40, 30, 20, 10];
   const place = rk.indexOf(player) + 1;
   const suf = place === 1 ? 'st' : place === 2 ? 'nd' : place === 3 ? 'rd' : 'th';
@@ -698,6 +723,7 @@ function showResults() {
   $('results').dataset.place = place <= 3 ? 'top' : 'rest';
   $('stTime').textContent = fmt(player.finishTime);
   $('stHits').textContent = player.hits || 0;
+  $('stPtsLbl').textContent = net.country.name ? 'Points for ' + net.country.name : 'Points';
   const target = pts[place - 1];
   let shown = 0;
   const tick = () => { shown = Math.min(target, shown + Math.ceil(target / 25)); $('stPts').textContent = '+' + shown; if (shown < target) requestAnimationFrame(tick); };
@@ -705,8 +731,9 @@ function showResults() {
   const lead = rk[0].finishTime;
   $('resList').innerHTML = rk.map((r, i) => `<li class="${r.player ? 'me' : ''} p${i + 1}" style="animation-delay:${200 + i * 90}ms">
     <span class="n">${i + 1}</span><span class="sw" style="background:#${r.color.toString(16).padStart(6, '0')}"></span>
-    <span class="nm">${r.player ? 'You' : r.name}</span><span class="fl">${r.flag}</span>
+    <span class="nm">${r.player ? 'You' : r.name}</span><span class="fl">${r.flag || ''}</span>
     <span class="tm">${i === 0 ? fmt(r.finishTime) : '+' + (r.finishTime - lead).toFixed(2)}</span></li>`).join('');
+  if (online) { for (const r of racers) if (!r.player) r.control = 'ai'; online = false; }
   hud.classList.add('hide');
   results.classList.remove('hide');
   document.body.classList.remove('inrace');
@@ -724,7 +751,7 @@ function handleEvent(e) {
     case 'throw': {
       window.__throws = (window.__throws || 0) + 1;
       if (e.r.mesh.userData.rider) triggerThrow(e.r.mesh.userData.rider);
-      if (e.r.player) sfx.throw(1);
+      if (e.r.player) { sfx.throw(1); if (online) net.send({ t: 'throw', b: wireBall(e.ball) }); }
       const mesh = new THREE.Mesh(ballGeo, ballMat);
       mesh.castShadow = true;
       scene.add(mesh); ballMeshes.set(e.ball.id, mesh);
@@ -732,6 +759,7 @@ function handleEvent(e) {
     }
     case 'hit': {
       window.__hits = (window.__hits || 0) + 1;
+      if (online && e.target.player) net.send({ t: 'hit', id: e.ball.id, by: e.by.k });
       const hit = e.target, by = e.by;
       burst(at(e.ball.s, e.ball.u, e.ball.y), 30, 5);
       if (hit.player || by.player) sfx.hit(1);
@@ -896,6 +924,174 @@ function updateCamera(dt) {
   camera.updateProjectionMatrix();
 }
 
+
+// ---------------------------------------------------------------- online: menu, lobby, network race
+const net = new Net();
+let startAt = 0, serverResults = null, lobbyEnds = 0, sendT = 0, lastMode = 'quick';
+const snaps = racers.map(() => []);     // per racer: [{ts, w}] from the server, oldest first
+const nameEl = $('name'), netEl = $('net');
+try { nameEl.value = localStorage.getItem('sr-name') || ''; } catch (e) { /* private mode */ }
+const myName = () => cleanName(nameEl.value);
+nameEl.addEventListener('change', () => { try { localStorage.setItem('sr-name', nameEl.value.trim()); } catch (e) { /* ignore */ } net.setName(myName()); });
+
+const STATUS = { connecting: 'Connecting…', waking: 'Waking up the mountain…', online: 'Online', offline: 'Offline: practice still works' };
+function paintNet() {
+  netEl.className = 'net ' + (net.status === 'online' ? 'on' : net.status === 'offline' ? 'off' : 'wait');
+  netEl.textContent = net.status === 'online' && net.country.name ? `Online from ${net.country.name}` : STATUS[net.status];
+}
+net.onStatus = (s) => {
+  paintNet();
+  // lost the server mid-race: everyone else keeps going as bots, so the race still finishes
+  if (s !== 'online' && online) {
+    if (state === 'race' || state === 'countdown') { for (const r of racers) if (!r.player) { r.control = 'ai'; r.human = false; } online = false; toast('Connection lost', '#fff'); }
+    else if (!$('lobby').classList.contains('hide')) { showMenu(); }
+  }
+};
+paintNet();
+
+function showMenu() {
+  online = false;
+  $('lobby').classList.add('hide'); results.classList.add('hide'); hud.classList.add('hide');
+  document.body.classList.remove('inrace', 'done');
+  setRoster(SOLO, 0); resetRace();
+  state = 'menu'; menu.classList.remove('hide');
+}
+function solo() { initAudio(); online = false; setRoster(SOLO, 0); startCountdown(); }
+function quickRace() {
+  initAudio();
+  if (!net.online) { solo(); return; }
+  lastMode = 'quick'; net.setName(myName()); net.send({ t: 'quick' }); openLobby('Finding racers…');
+}
+function raceAgain() {
+  results.classList.add('hide');
+  if (lastMode === 'solo' || !net.online) { lastMode = 'solo'; solo(); } else quickRace();
+}
+function openLobby(title) {
+  menu.classList.add('hide'); results.classList.add('hide');
+  $('lbTitle').textContent = title; $('lbWhen').textContent = ''; $('lbList').innerHTML = '';
+  $('lbCodeRow').classList.add('hide'); $('lbGo').classList.add('hide'); $('lbNote').textContent = 'Empty spots are filled with bots.';
+  $('lobby').classList.remove('hide');
+  hud.classList.add('hide'); document.body.classList.remove('inrace', 'done');
+  resetRace();
+  state = 'lobby';
+}
+$('play').addEventListener('click', quickRace);
+$('solo').addEventListener('click', () => { lastMode = 'solo'; menu.classList.add('hide'); solo(); });
+$('friend').addEventListener('click', () => {
+  if (!net.online) { netEl.textContent = 'Not connected yet: try again in a moment'; return; }
+  initAudio(); lastMode = 'quick'; net.setName(myName()); net.send({ t: 'create' }); openLobby('Race a friend');
+});
+$('joinForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const code = $('code').value.trim().toUpperCase();
+  if (code.length !== 4) { $('code').focus(); return; }
+  if (!net.online) { netEl.textContent = 'Not connected yet: try again in a moment'; return; }
+  initAudio(); net.setName(myName()); net.send({ t: 'join', code }); openLobby('Joining ' + code + '…');
+});
+$('lbLeave').addEventListener('click', () => { net.send({ t: 'leave' }); showMenu(); });
+$('lbGo').addEventListener('click', () => net.send({ t: 'go' }));
+$('lbCopy').addEventListener('click', async () => {
+  const link = `${location.origin}${location.pathname}?race=${$('lbCode').textContent}`;
+  try { if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ title: 'Sleigh Rush', text: 'Race me down the mountain!', url: link }); else { await navigator.clipboard.writeText(link); $('lbCopy').textContent = 'Copied'; setTimeout(() => { $('lbCopy').textContent = 'Copy link'; }, 1500); } } catch (e) { /* cancelled */ }
+});
+$('again').addEventListener('click', raceAgain);
+$('toMenu').addEventListener('click', () => { if (online) net.send({ t: 'leave' }); showMenu(); });
+// a shared link (?race=ABCD) joins that race as soon as we're online
+const linkCode = new URLSearchParams(location.search).get('race');
+if (linkCode) $('code').value = linkCode.toUpperCase().slice(0, 4);
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+function renderLobby(m) {
+  $('lbTitle').textContent = m.mode === 'quick' ? 'Quick race' : 'Race a friend';
+  $('lbCodeRow').classList.toggle('hide', m.mode !== 'private');
+  $('lbCode').textContent = m.code;
+  $('lbGo').classList.toggle('hide', !(m.mode === 'private' && m.host));
+  $('lbNote').textContent = m.mode === 'private' ? (m.host ? 'Share the code. Start when your friends are in; bots fill the rest.' : 'Waiting for the host to start. Bots fill empty spots.') : 'Empty spots are filled with bots.';
+  lobbyEnds = m.startsIn === null ? 0 : performance.now() + m.startsIn * 1000;
+  const me = myName();
+  const rows = m.players.map((p, i) => `<li class="${p.name === me && i === m.players.findIndex((q) => q.name === me) ? 'me' : ''}"><span class="flag">${esc(p.flag || '··')}</span><span class="nm">${esc(p.name)}</span></li>`);
+  for (let i = m.players.length; i < 8; i++) rows.push('<li class="empty"><span class="nm">Bot</span></li>');
+  $('lbList').innerHTML = rows.join('');
+}
+
+net.onMsg = (m) => {
+  switch (m.t) {
+    case 'welcome':
+      paintNet();
+      if (linkCode && state === 'menu' && !window.__autoJoined) { window.__autoJoined = true; $('joinForm').requestSubmit(); }
+      break;
+    case 'lobby': if (state === 'lobby') renderLobby(m); break;
+    case 'error':
+      if (state === 'lobby') { showMenu(); }
+      netEl.textContent = m.msg; netEl.className = 'net off';
+      setTimeout(paintNet, 4000);
+      break;
+    case 'start': {
+      online = true; serverResults = null; startAt = m.at;
+      $('lobby').classList.add('hide');
+      setRoster(m.racers, m.you);
+      snaps.forEach((b) => { b.length = 0; });
+      startCountdown();
+      countdown = (startAt - net.serverNow()) / 1000;
+      break;
+    }
+    case 'snap':
+      if (!online) break;
+      for (const w of m.r) { if (w[0] === player.k) continue; const b = snaps[w[0]]; b.push({ ts: m.ts, w }); if (b.length > 30) b.shift(); }
+      break;
+    case 'throw': if (online && m.k !== player.k) sim.addBall(m.b, racers[m.k]); break;
+    case 'hit': {
+      if (!online) break;
+      const target = racers[m.target], by = racers[m.by];
+      const b = sim.balls.find((x) => x.id === m.id);
+      burst(b ? at(b.s, b.u, b.y) : target.mesh.position.clone().setY(target.y + 1.5), 30, 5);
+      sim.removeBall(m.id);
+      if (by.player) { player.hits++; toast('Nice shot', '#ffffff'); sfx.hit(1); }
+      feed(`${who(by)} hit ${who(target)} with a snowball`);
+      break;
+    }
+    case 'fin': if (online && m.k !== player.k) { const r = racers[m.k]; r.finished = true; r.finishTime = m.time; } break;
+    case 'left': if (online) feed(`<b>${esc(racers[m.k].name)}</b> left the race`); break;
+    case 'results':
+      if (!online) break;
+      serverResults = m.list;
+      // the race is over even if I'm still sliding down
+      if (state === 'race' && !player.finished) showResults();
+      break;
+  }
+};
+net.connect(myName());
+
+/** every frame online: send my sleigh, place everyone else from the server's snapshots */
+function netFrame(dt) {
+  sendT -= dt;
+  if (sendT <= 0 && (state === 'race' || state === 'countdown')) { sendT = 1 / SNAP_HZ; net.send({ t: 'st', r: wireRacer(player) }); }
+  // show others ~100ms in the past so there are two snapshots to blend between
+  const rt = net.serverNow() - 110;
+  for (const r of racers) {
+    if (r.player || r.control !== 'remote') continue;
+    const b = snaps[r.k];
+    if (!b.length) continue;
+    let i = b.length - 1;
+    while (i > 0 && b[i - 1].ts > rt) i--;
+    const A = b[i - 1] || b[i], B = b[i];
+    let w;
+    if (A !== B && rt <= B.ts) {
+      const a = clamp((rt - A.ts) / Math.max(1, B.ts - A.ts), 0, 1);
+      w = A.w.map((x, j) => j === 9 ? (a < 0.5 ? x : B.w[j]) : lerp(x, B.w[j], a));
+    } else {
+      // newest snapshot is older than we want: coast on its velocity for a moment
+      const ahead = clamp((rt - B.ts) / 1000, 0, 0.25);
+      w = B.w.slice(); w[1] += w[3] * ahead; w[2] += w[4] * ahead;
+    }
+    const keepY = r.air;
+    r.s = w[1]; r.u = w[2]; r.vs = w[3]; r.vu = w[4]; r.vy = w[6]; r.psi = w[7]; r.steer = w[8]; r.air = w[9] > 0; r.wobble = w[10]; r.boost = w[11];
+    r.y = r.air || keepY ? w[5] : groundH(r.s, r.u);
+    r.v = Math.hypot(r.vs, r.vu);
+  }
+  if (state === 'lobby' && lobbyEnds) $('lbWhen').textContent = 'Starts in ' + Math.max(0, Math.ceil((lobbyEnds - performance.now()) / 1000));
+}
+
 // ---------------------------------------------------------------- loop
 let last = performance.now();
 let fpsAcc = 0, fpsN = 0, fpsPrev = performance.now();
@@ -913,13 +1109,14 @@ function loop(now) {
   last = Math.max(last, now);
 
   if (state === 'countdown') {
-    countdown -= dt;
+    countdown = online ? (startAt - net.serverNow()) / 1000 : countdown - dt;
     const n = Math.ceil(countdown);
-    const label = countdown > 0.2 ? String(Math.max(1, n - 0)) : 'GO!';
+    const label = countdown > 0.2 ? String(clamp(n, 1, 3)) : 'GO!';
     if (cdEl.dataset.v !== label) { sfx.beep(label.includes('GO')); cdEl.className = label.includes('GO') ? 'go' : 'n'; cdEl.dataset.v = label; cdEl.textContent = label; cdEl.classList.remove('pop'); void cdEl.offsetWidth; cdEl.classList.add('pop'); }
     if (countdown <= 0) { state = 'race'; setTimeout(() => { cdEl.textContent = ''; cdEl.dataset.v = ''; cdEl.className = ''; }, 800); }
   }
-  if (state === 'race' && endTimer > 0) { endTimer -= dt; if (endTimer <= 0) showResults(); }
+  if (state === 'race' && endTimer > 0) { endTimer -= dt; if (endTimer <= 0) { if (!online || serverResults) showResults(); else { endTimer = 0.25; if (!waitingShown) { waitingShown = true; toast('Waiting for the others', '#fff'); } } } }
+  if (online || state === 'lobby') netFrame(dt);
 
   step(dt);
   updateAudio(dt, { speed: player.v, slip: player.slip, air: player.air, racing: state === 'race' && !player.finished, menu: state === 'menu' || state === 'results' });
@@ -957,7 +1154,7 @@ function loop(now) {
   // name tags: hide far ones
   for (const r of racers) {
     if (r.player) continue;
-    const tag = r.mesh.children[1];
+    const tag = r.tag;
     if (tag) { const d = r.s - player.s; tag.visible = state !== 'menu' && state !== 'results' && d > -4 && d < 70; tag.material.opacity = clamp(1 - (d - 40) / 30, 0, 1); }
   }
 

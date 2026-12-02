@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Sleigh Rush</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 /*
 VOICE   calm, friendly winter game: the 3D scene carries the Christmas mood, the UI stays out of the way
@@ -38,6 +39,34 @@ button{font-family:inherit}
 .howto li{display:flex;align-items:center;gap:9px}
 .k{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;padding:0 7px;border-radius:7px;background:#f1f4f9;border:1px solid var(--line);font:600 13px Fredoka,sans-serif;color:var(--ink)}
 .howto li.tapnote{display:none}.touch .howto li.tapnote{display:flex}.touch .howto li.keyonly{display:none}
+
+
+/* join + lobby */
+.joinCard{background:rgba(255,255,255,.95);color:var(--ink);border-radius:18px;padding:18px;max-width:460px;box-shadow:0 14px 34px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:12px}
+.nameRow{display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:600;color:var(--muted)}
+.joinCard input{font:600 18px Fredoka,sans-serif;color:var(--ink);border:2px solid var(--line);border-radius:12px;padding:10px 12px;background:#f7f9fc;min-height:48px;-webkit-user-select:text;user-select:text;outline:none}
+.joinCard input:focus{border-color:#7cb7ff;background:#fff}
+.joinCard .row{gap:10px}.joinCard .gift{flex:1}
+.codeRow input{width:110px;text-transform:uppercase;letter-spacing:.2em;text-align:center}
+.linkbtn{border:0;background:none;color:var(--muted);font:500 14px Fredoka,sans-serif;cursor:pointer;padding:8px 4px;text-decoration:underline;text-underline-offset:3px}
+.statusRow{display:flex;justify-content:space-between;align-items:center;font-size:13px}
+.net{color:var(--muted);display:flex;align-items:center;gap:6px}.net:before{content:"";width:8px;height:8px;border-radius:50%;background:#c3ccd9}
+.net.on:before{background:#2fb36b}.net.wait:before{background:#f2c14e;animation:blink 1s infinite}.net.off:before{background:#d32f3a}
+@keyframes blink{50%{opacity:.3}}
+#lobby{position:fixed;inset:0;display:grid;place-items:end center;padding:6vh 20px;background:linear-gradient(180deg,rgba(10,20,40,0) 30%,rgba(10,20,40,.5))}
+.lobbyCard{width:min(440px,100%);background:#fff;color:var(--ink);border-radius:18px;padding:20px;box-shadow:0 14px 34px rgba(0,0,0,.2);display:flex;flex-direction:column;gap:12px}
+.lobbyHead{display:flex;justify-content:space-between;align-items:baseline}.lobbyHead h2{margin:0;font-size:22px}
+.when{font-weight:600;color:var(--red);font-variant-numeric:tabular-nums}
+.codeShow{display:flex;align-items:center;gap:10px;background:#f4f7fb;border-radius:12px;padding:8px 10px}
+.codeShow span{font-size:13px;color:var(--muted)}.codeShow b{font-size:26px;letter-spacing:.18em;flex:1}
+#lbList{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#lbList li{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:#f4f7fb;font-weight:600;font-size:15px;min-width:0}
+#lbList li.me{background:#fdeced;color:var(--red-d)}#lbList li.empty{background:none;border:2px dashed var(--line);color:#a3afc2;font-weight:500}
+#lbList li .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.flag{font-size:11px;font-weight:700;color:var(--muted);background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 4px;flex:none}
+.note{margin:0;font-size:13px;color:var(--muted)}
+.lobbyCard .row .gift{flex:1}
+@media (max-width:760px){.joinCard{max-width:none}}
 
 /* HUD */
 #hud{position:fixed;inset:0;pointer-events:none}
@@ -133,10 +162,19 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
   <div>
     <span class="ribbon">Reindeer Mountain</span>
     <h1>Sleigh <em>Rush</em></h1>
-    <p class="lead">Race 7 rivals down the snowy mountain. Grab snowballs, splat whoever's ahead, and dodge the rocks.</p>
-    <div class="row">
-      <button id="play" class="gift" type="button">Start race</button>
-      <button id="gfx" class="tagbtn" type="button">Graphics: Auto</button>
+    <p class="lead">Race players from around the world down the snowy mountain. Grab snowballs, splat whoever's ahead, and dodge the rocks.</p>
+    <div class="joinCard">
+      <label class="nameRow"><span>Your name</span><input id="name" maxlength="14" autocomplete="nickname" spellcheck="false" placeholder="Rider"></label>
+      <div class="row">
+        <button id="play" class="gift" type="button">Quick race</button>
+        <button id="friend" class="tagbtn green" type="button">Race a friend</button>
+      </div>
+      <form id="joinForm" class="row codeRow" autocomplete="off">
+        <input id="code" maxlength="4" placeholder="CODE" aria-label="Race code" spellcheck="false" autocapitalize="characters">
+        <button class="tagbtn green" type="submit">Join</button>
+        <button id="solo" class="linkbtn" type="button">Practice offline</button>
+      </form>
+      <div class="statusRow"><span id="net" class="net">Connecting…</span><button id="gfx" class="linkbtn" type="button">Graphics: Auto</button></div>
     </div>
   </div>
   <div class="howto">
@@ -150,6 +188,16 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
       <li>Blue rings refill snowballs, gifts boost you</li>
       <li class="keyonly"><span class="k">M</span> Sound on or off</li>
     </ul>
+  </div>
+</div>
+
+<div id="lobby" class="hide">
+  <div class="lobbyCard">
+    <div class="lobbyHead"><h2 id="lbTitle">Quick race</h2><span id="lbWhen" class="when"></span></div>
+    <div id="lbCodeRow" class="codeShow hide"><span>Race code</span><b id="lbCode">----</b><button id="lbCopy" class="tagbtn green" type="button">Copy link</button></div>
+    <ol id="lbList"></ol>
+    <p id="lbNote" class="note">Empty spots are filled with bots.</p>
+    <div class="row"><button id="lbGo" class="gift hide" type="button">Start now</button><button id="lbLeave" class="tagbtn green" type="button">Leave</button></div>
   </div>
 </div>
 
@@ -176,7 +224,7 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
     <div class="tags">
       <div><b id="stTime">0:00.00</b><span>Race time</span></div>
       <div><b id="stHits">0</b><span>Snowball hits</span></div>
-      <div class="hi"><b id="stPts">+0</b><span>Points for Sri Lanka</span></div>
+      <div class="hi"><b id="stPts">+0</b><span id="stPtsLbl">Points</span></div>
     </div>
   </div>
   <div class="list">
