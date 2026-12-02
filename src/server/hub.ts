@@ -1,0 +1,281 @@
+// Rooms, matchmaking and race hosting. Knows nothing about the transport: the
+// Netlify Server entry and the local dev server both feed it the same events.
+import { RaceSim, makeRacer, START_DELAY, type Racer } from '../shared/sim.ts';
+import { FINISH_S, WALL } from '../shared/track.ts';
+import { clamp } from '../shared/math.ts';
+import {
+  PROTOCOL, SNAP_HZ, MAX_RACERS, QUICK_LOBBY_SECS, FINISH_GRACE_SECS, RACE_MAX_SECS, ROOM_CODE_CHARS,
+  cleanName, type ClientMsg, type ServerMsg, type RacerInfo, type WireRacer, type WireBall,
+} from '../shared/protocol.ts';
+
+export interface Conn { send(data: string): void; close(code?: number, reason?: string): void }
+export interface Country { code: string; name: string }
+
+interface Player {
+  conn: Conn; name: string; country: Country; hello: boolean;
+  room: Room | null; k: number;
+  msgN: number; msgT: number;
+}
+
+const BOTS: [string, string][] = [
+  ['Nimal', 'LK'], ['Priya', 'IN'], ['Jake', 'US'], ['Lena', 'DE'], ['Kenji', 'JP'], ['Ana', 'BR'], ['Omar', 'AE'],
+  ['Sofia', 'IT'], ['Liam', 'IE'], ['Mei', 'SG'], ['Aroha', 'NZ'], ['Lars', 'NO'], ['Chloe', 'FR'], ['Tomás', 'AR'],
+];
+const SUB = 1 / 60;
+const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+
+class Room {
+  phase: 'lobby' | 'race' | 'done' = 'lobby';
+  members: Player[] = [];
+  host: Player | null = null;
+  lobbyEnds: number | null = null;
+  startAt = 0;
+  sim: RaceSim | null = null;
+  info: RacerInfo[] = [];
+  firstFinish: number | null = null;
+  simClock = 0;     // server ms the sim has been stepped up to
+  snapClock = 0;
+  constructor(public code: string, public mode: 'quick' | 'private') {}
+}
+
+export class Hub {
+  private players = new Map<Conn, Player>();
+  private rooms = new Map<string, Room>();
+  constructor(private now: () => number = () => performance.now()) {}
+
+  get stats() { return { players: this.players.size, rooms: this.rooms.size }; }
+
+  open(conn: Conn, country: Country) {
+    this.players.set(conn, { conn, name: 'Rider', country, hello: false, room: null, k: -1, msgN: 0, msgT: this.now() });
+    this.send(conn, { t: 'welcome', country });
+  }
+
+  close(conn: Conn) {
+    const p = this.players.get(conn);
+    if (!p) return;
+    this.leaveRoom(p);
+    this.players.delete(conn);
+  }
+
+  message(conn: Conn, raw: unknown) {
+    const p = this.players.get(conn);
+    if (!p) return;
+    if (typeof raw !== 'string' || raw.length > 2048) return;
+    // flood guard
+    const t = this.now();
+    if (t - p.msgT > 1000) { p.msgT = t; p.msgN = 0; }
+    if (++p.msgN > 90) { conn.close(1008, 'Too many messages'); return; }
+    let m: ClientMsg;
+    try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== 'object') return;
+    switch (m.t) {
+      case 'hello':
+        if (m.v !== PROTOCOL) { this.send(conn, { t: 'error', msg: 'Please reload: the game was updated.' }); return; }
+        p.name = cleanName(m.name); p.hello = true; break;
+      case 'ping': if (finite(m.c)) this.send(conn, { t: 'pong', c: m.c, s: this.now() }); break;
+      case 'quick': if (p.hello) this.joinQuick(p); break;
+      case 'create': if (p.hello) this.createPrivate(p); break;
+      case 'join': if (p.hello) this.joinPrivate(p, String(m.code ?? '').toUpperCase().slice(0, 4)); break;
+      case 'go': if (p.room && p.room.host === p && p.room.phase === 'lobby') this.startRace(p.room); break;
+      case 'leave': this.leaveRoom(p); break;
+      case 'st': this.onState(p, m.r); break;
+      case 'throw': this.onThrow(p, m.b); break;
+      case 'hit': this.onHit(p, m.id, m.by); break;
+      case 'fin': this.onFinish(p, m.time); break;
+    }
+  }
+
+  /** call ~60 times a second */
+  tick() {
+    const t = this.now();
+    for (const room of this.rooms.values()) {
+      if (room.phase === 'lobby' && room.lobbyEnds !== null && t >= room.lobbyEnds) this.startRace(room);
+      if (room.phase === 'race') this.raceTick(room, t);
+    }
+  }
+
+  // ------------------------------------------------------------ lobbies
+  private joinQuick(p: Player) {
+    this.leaveRoom(p);
+    let room = [...this.rooms.values()].find((r) => r.mode === 'quick' && r.phase === 'lobby' && r.members.length < MAX_RACERS);
+    if (!room) { room = new Room(this.newCode(), 'quick'); this.rooms.set(room.code, room); }
+    this.addMember(room, p);
+    if (room.lobbyEnds === null) room.lobbyEnds = this.now() + QUICK_LOBBY_SECS * 1000;
+    if (room.members.length >= MAX_RACERS) this.startRace(room); else this.sendLobby(room);
+  }
+  private createPrivate(p: Player) {
+    this.leaveRoom(p);
+    const room = new Room(this.newCode(), 'private');
+    this.rooms.set(room.code, room);
+    this.addMember(room, p);
+    this.sendLobby(room);
+  }
+  private joinPrivate(p: Player, code: string) {
+    const room = this.rooms.get(code);
+    if (!room || room.mode !== 'private') { this.send(p.conn, { t: 'error', msg: 'No race with that code.' }); return; }
+    if (room.phase !== 'lobby') { this.send(p.conn, { t: 'error', msg: 'That race has already started.' }); return; }
+    if (room.members.length >= MAX_RACERS) { this.send(p.conn, { t: 'error', msg: 'That race is full.' }); return; }
+    this.leaveRoom(p);
+    this.addMember(room, p);
+    if (room.members.length >= MAX_RACERS) this.startRace(room); else this.sendLobby(room);
+  }
+  private addMember(room: Room, p: Player) {
+    room.members.push(p); p.room = room; p.k = -1;
+    if (!room.host) room.host = p;
+  }
+  private leaveRoom(p: Player) {
+    const room = p.room;
+    if (!room) return;
+    room.members = room.members.filter((m) => m !== p);
+    p.room = null;
+    if (room.host === p) room.host = room.members[0] ?? null;
+    if (room.phase === 'race' && room.sim && p.k >= 0) {
+      // their sleigh carries on as a bot so the race still makes sense
+      const r = room.sim.racers[p.k];
+      r.control = 'ai'; r.human = false;
+      this.broadcast(room, { t: 'left', k: p.k });
+    }
+    p.k = -1;
+    if (!room.members.length) { this.rooms.delete(room.code); return; }
+    if (room.phase === 'lobby') this.sendLobby(room);
+  }
+  private sendLobby(room: Room) {
+    const players: RacerInfo[] = room.members.map((m, i) => ({ k: i, name: m.name, flag: m.country.code, human: true }));
+    const startsIn = room.lobbyEnds === null ? null : Math.max(0, (room.lobbyEnds - this.now()) / 1000);
+    for (const m of room.members) this.send(m.conn, { t: 'lobby', code: room.code, mode: room.mode, host: room.host === m, players, startsIn });
+  }
+  private newCode() {
+    for (;;) {
+      let c = '';
+      for (let i = 0; i < 4; i++) c += ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)];
+      if (!this.rooms.has(c)) return c;
+    }
+  }
+
+  // ------------------------------------------------------------ racing
+  private startRace(room: Room) {
+    if (room.phase !== 'lobby' || !room.members.length) return;
+    room.phase = 'race';
+    const sim = new RaceSim();
+    // humans get random grid slots; bots fill the rest
+    const slots = [...Array(MAX_RACERS).keys()].sort(() => Math.random() - 0.5);
+    const bots = [...BOTS].sort(() => Math.random() - 0.5);
+    const byK: (Player | null)[] = Array(MAX_RACERS).fill(null);
+    room.members.forEach((m, i) => { m.k = slots[i]; byK[m.k] = m; });
+    room.info = [];
+    for (let k = 0; k < MAX_RACERS; k++) {
+      const m = byK[k];
+      const [bn, bf] = bots[k];
+      const info: RacerInfo = m ? { k, name: m.name, flag: m.country.code, human: true } : { k, name: bn, flag: bf, human: false };
+      room.info.push(info);
+      sim.racers.push(makeRacer(k, info.name, info.flag, m ? 'remote' : 'ai', !!m));
+    }
+    sim.reset();
+    room.sim = sim;
+    room.startAt = this.now() + START_DELAY * 1000 + 400;
+    room.simClock = room.startAt;
+    room.snapClock = 0;
+    room.firstFinish = null;
+    for (const m of room.members) this.send(m.conn, { t: 'start', at: room.startAt, you: m.k, racers: room.info });
+  }
+
+  private raceTick(room: Room, t: number) {
+    const sim = room.sim!;
+    if (t < room.startAt) return;
+    sim.phase = 'race';
+    // fixed-step the sim up to now
+    let n = 0;
+    while (room.simClock + SUB * 1000 <= t && n++ < 20) {
+      sim.step(SUB);
+      room.simClock += SUB * 1000;
+      for (const e of sim.drain()) {
+        if (e.t === 'throw' && !e.r.human) this.broadcast(room, { t: 'throw', k: e.r.k, b: wireBall(e.ball) });
+        else if (e.t === 'hit') this.broadcast(room, { t: 'hit', target: e.target.k, by: e.by.k, id: e.ball.id });
+        else if (e.t === 'finish' && !e.r.human) this.broadcast(room, { t: 'fin', k: e.r.k, time: e.r.finishTime });
+      }
+    }
+    if (room.simClock < t - 500) room.simClock = t;   // fell far behind (stall): skip ahead
+    if (t - room.snapClock >= 1000 / SNAP_HZ) {
+      room.snapClock = t;
+      this.broadcast(room, { t: 'snap', ts: t, r: sim.racers.map(wireRacer) });
+    }
+    // finish the race once the humans are done (or out of time)
+    const humans = sim.racers.filter((r) => r.human);
+    const allDone = humans.every((r) => r.finished);
+    const grace = room.firstFinish !== null && t - room.firstFinish > FINISH_GRACE_SECS * 1000;
+    if (allDone || grace || sim.time > RACE_MAX_SECS) this.endRace(room, allDone ? 2500 : 0);
+  }
+
+  private endRace(room: Room, delayMs: number) {
+    if (room.phase !== 'race') return;
+    room.phase = 'done';
+    const send = () => {
+      const sim = room.sim!;
+      const list = sim.racers.map((r) => r.finished
+        ? { k: r.k, time: r.finishTime, est: false }
+        : { k: r.k, time: sim.time + Math.max(0, FINISH_S - r.s) / Math.max(20, r.v), est: true });
+      list.sort((a, b) => a.time - b.time);
+      this.broadcast(room, { t: 'results', list });
+      for (const m of room.members) { m.room = null; m.k = -1; }
+      room.members = [];
+      this.rooms.delete(room.code);
+    };
+    if (delayMs) setTimeout(send, delayMs); else send();
+  }
+
+  private racerOf(p: Player): Racer | null {
+    const room = p.room;
+    if (!room || room.phase !== 'race' || !room.sim || p.k < 0) return null;
+    return room.sim.racers[p.k];
+  }
+
+  private onState(p: Player, w: unknown) {
+    const r = this.racerOf(p);
+    if (!r || !Array.isArray(w) || w.length < 12 || !w.every(finite)) return;
+    const [, s, u, vs, vu, y, vy, psi, steer, air, wobble, boost] = w as WireRacer;
+    if (r.finished && s < r.s) return;
+    r.s = s; r.u = clamp(u, -WALL, WALL); r.vs = clamp(vs, -80, 80); r.vu = clamp(vu, -80, 80);
+    r.v = Math.hypot(r.vs, r.vu); r.y = y; r.vy = vy; r.psi = clamp(psi, -1, 1); r.steer = clamp(steer, -1, 1);
+    r.air = air > 0; r.wobble = clamp(wobble, 0, 1); r.boost = clamp(boost, 0, 2);
+  }
+  private onThrow(p: Player, b: unknown) {
+    const r = this.racerOf(p);
+    if (!r || !b || typeof b !== 'object') return;
+    const x = b as WireBall;
+    if (![x.s, x.u, x.y, x.vs, x.vu, x.vy, x.life].every(finite) || typeof x.id !== 'string' || !x.id.startsWith(r.k + ':')) return;
+    const ball: WireBall = { id: x.id.slice(0, 16), s: x.s, u: x.u, y: x.y, vs: clamp(x.vs, -90, 90), vu: clamp(x.vu, -40, 40), vy: clamp(x.vy, -40, 40), life: clamp(x.life, 0, 2) };
+    p.room!.sim!.addBall(ball, r);       // so bots can be hit by it
+    p.room!.sim!.drain();
+    this.broadcast(p.room!, { t: 'throw', k: r.k, b: ball }, p);
+  }
+  private onHit(p: Player, id: unknown, by: unknown) {
+    const r = this.racerOf(p);
+    if (!r || typeof id !== 'string' || !finite(by) || by < 0 || by >= MAX_RACERS) return;
+    const sim = p.room!.sim!;
+    sim.removeBall(id); sim.drain();
+    sim.racers[by].hits++;
+    this.broadcast(p.room!, { t: 'hit', target: r.k, by, id }, p);
+  }
+  private onFinish(p: Player, time: unknown) {
+    const r = this.racerOf(p);
+    if (!r || r.finished || !finite(time) || time < 30) return;
+    r.finished = true; r.finishTime = time;
+    if (p.room!.firstFinish === null) p.room!.firstFinish = this.now();
+    this.broadcast(p.room!, { t: 'fin', k: r.k, time });
+  }
+
+  // ------------------------------------------------------------ io
+  private send(conn: Conn, m: ServerMsg) { try { conn.send(JSON.stringify(m)); } catch { /* socket closing */ } }
+  private broadcast(room: Room, m: ServerMsg, except?: Player) {
+    const data = JSON.stringify(m);
+    for (const x of room.members) if (x !== except) { try { x.conn.send(data); } catch { /* closing */ } }
+  }
+}
+
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+export function wireRacer(r: Racer): WireRacer {
+  return [r.k, r3(r.s), r3(r.u), r3(r.vs), r3(r.vu), r3(r.y), r3(r.vy), r3(r.psi), r3(r.steer), r.air ? 1 : 0, r3(r.wobble), r3(r.boost)];
+}
+export function wireBall(b: { id: string; s: number; u: number; y: number; vs: number; vu: number; vy: number; life: number }): WireBall {
+  return { id: b.id, s: r3(b.s), u: r3(b.u), y: r3(b.y), vs: r3(b.vs), vu: r3(b.vu), vy: r3(b.vy), life: r3(b.life) };
+}

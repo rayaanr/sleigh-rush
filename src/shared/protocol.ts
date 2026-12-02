@@ -1,0 +1,46 @@
+// Messages between the browser and the game server (JSON over one WebSocket).
+
+export const PROTOCOL = 1;
+export const SNAP_HZ = 20;
+export const MAX_RACERS = 8;
+export const QUICK_LOBBY_SECS = 12;
+export const FINISH_GRACE_SECS = 25;   // after the first human finishes, the rest get this long
+export const RACE_MAX_SECS = 200;
+
+/** racer state on the wire: [k, s, u, vs, vu, y, vy, psi, steer, air(0/1), wobble, boost] */
+export type WireRacer = [number, number, number, number, number, number, number, number, number, number, number, number];
+
+export interface RacerInfo { k: number; name: string; flag: string; human: boolean }
+export interface WireBall { id: string; s: number; u: number; y: number; vs: number; vu: number; vy: number; life: number }
+
+export type ClientMsg =
+  | { t: 'hello'; v: number; name: string }
+  | { t: 'quick' }
+  | { t: 'create' }
+  | { t: 'join'; code: string }
+  | { t: 'go' }                                    // host starts a private race now
+  | { t: 'leave' }
+  | { t: 'ping'; c: number }
+  | { t: 'st'; r: WireRacer }                      // my sleigh, ~20Hz
+  | { t: 'throw'; b: WireBall }
+  | { t: 'hit'; id: string; by: number }           // I was hit by ball id thrown by racer `by`
+  | { t: 'fin'; time: number };
+
+export type ServerMsg =
+  | { t: 'welcome'; country: { code: string; name: string } }
+  | { t: 'lobby'; code: string; mode: 'quick' | 'private'; host: boolean; players: RacerInfo[]; startsIn: number | null }
+  | { t: 'start'; at: number; you: number; racers: RacerInfo[] }   // `at` in server clock ms
+  | { t: 'snap'; ts: number; r: WireRacer[] }
+  | { t: 'throw'; k: number; b: WireBall }
+  | { t: 'hit'; target: number; by: number; id: string }
+  | { t: 'fin'; k: number; time: number }
+  | { t: 'left'; k: number }
+  | { t: 'results'; list: { k: number; time: number; est: boolean }[] }
+  | { t: 'pong'; c: number; s: number }
+  | { t: 'error'; msg: string };
+
+export function cleanName(raw: unknown): string {
+  const s = String(raw ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);
+  return s || 'Rider';
+}
+export const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
