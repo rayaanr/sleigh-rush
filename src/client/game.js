@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import * as MD from '../models/models.js';
+import * as SC from '../models/scenery.js';
 import { makeSleighHQ } from '../models/sleigh.js';
 import { makeSpruceHQ, spruceMaterials } from '../models/trees.js';
 import { LOOKS, animateRiderHQ, triggerThrow } from '../models/rider.js';
@@ -48,10 +49,10 @@ function applyQuality(level) {
 }
 const scene = new THREE.Scene();
 const FOG = 0xdbe7f4;
-scene.fog = new THREE.Fog(FOG, 90, 680);
+scene.fog = new THREE.Fog(FOG, 110, 1050);
 scene.background = new THREE.Color(FOG);
 
-const camera = new THREE.PerspectiveCamera(68, 1, 0.3, 2500);
+const camera = new THREE.PerspectiveCamera(68, 1, 0.3, 6000);
 
 function resize() {
   if (typeof camera === 'undefined') return;
@@ -63,21 +64,9 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
-// sky dome
-{
-  const g = new THREE.SphereGeometry(1800, 32, 16);
-  const col = [];
-  const top = new THREE.Color(0x4f86cf), hor = new THREE.Color(0xe3edf7);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const t = clamp(p.getY(i) / 1800, 0, 1);
-    const c = hor.clone().lerp(top, Math.pow(t, 0.6));
-    col.push(c.r, c.g, c.b);
-  }
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  var sky = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
-  scene.add(sky);
-}
+// painted sky with thin cloud and sun glow
+const sky = SC.makeSky(1800);
+scene.add(sky);
 
 const hemi = new THREE.HemisphereLight(0xe6f0ff, 0xf4f7fb, 0.75);
 scene.add(hemi);
@@ -91,34 +80,33 @@ sun.shadow.normalBias = 0.04;
 scene.add(sun, sun.target);
 const SUN_OFF = new V(-55, 80, 30);
 // sky reflections for glossy paint, metal and snow
-{
-  const pm = new THREE.PMREMGenerator(renderer);
-  const env = new THREE.Scene();
-  env.add(new THREE.Mesh(sky.geometry, sky.material));
-  const disc = new THREE.Mesh(new THREE.SphereGeometry(60, 16, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff1d6).multiplyScalar(12) }));
-  disc.position.copy(SUN_OFF).normalize().multiplyScalar(1200);
-  env.add(disc);
-  scene.environment = pm.fromScene(env, 0.03, 1, 3000).texture;
-  scene.environmentIntensity = 0.6;
-  pm.dispose();
-}
+scene.environment = SC.makeEnvironment(renderer, sky);
+scene.environmentIntensity = 0.6;
 
 // ---------------------------------------------------------------- track (shared with the server)
 const { P, T, R, UPV, NS, STEP, START_S, FINISH_S, RUNOUT_END, HALF_W, OFF, KICKERS, frame, mkF, groundH, bankH } = TR;
 
+// Extra relief on the open slopes beyond the fences. Looks only: sleighs never leave the fenced course.
+const terrH = (i, u) => {
+  const a = Math.abs(u);
+  if (a < 15) return bankH(i, u);
+  return bankH(i, u) + (MD.noise3(i * 0.085, u * 0.1, 2.3) + MD.noise3(i * 0.29, u * 0.33, 5.1) * 0.3) * Math.min(1, (a - 15) / 9);
+};
+const CHUNK = 40;   // course samples per scenery chunk (100 m)
+
 // terrain mesh
 {
-  const C = OFF.length;
+  const OFFV = [-62, -54, -46, -40, -36, -31, -27, -23, -20, -17, -14, -12.5, -11.5, -6, 0, 6, 11.5, 12.5, 14, 17, 20, 23, 27, 31, 36, 40, 46, 54, 62];
+  const C = OFFV.length;
   const pos = [], col = [], idx = [], uv = [], uv1 = [];
-  const bank = new THREE.Color(0xffffff), far = new THREE.Color(0xe6eef8);
+  const bank = new THREE.Color(0xffffff), far = new THREE.Color(0xe6eef8), cc = new THREE.Color();
   for (let i = 0; i <= NS; i++) {
     for (let k = 0; k < C; k++) {
-      const o = OFF[k];
-      const h = bankH(i, o);
-      const v = P[i].clone().addScaledVector(R[i], o).addScaledVector(UP, h);
+      const o = OFFV[k];
+      const v = P[i].clone().addScaledVector(R[i], o).addScaledVector(UP, terrH(i, o));
       pos.push(v.x, v.y, v.z);
-      const c = Math.abs(o) < 40 ? bank : far;
-      col.push(c.r, c.g, c.b);
+      cc.copy(bank).lerp(far, clamp((Math.abs(o) - 30) / 20, 0, 1));
+      col.push(cc.r, cc.g, cc.b);
       uv.push((o + 110) / 220, (i * STEP) / 40);
       uv1.push(o / 7, (i * STEP) / 7);
     }
@@ -142,43 +130,37 @@ const { P, T, R, UPV, NS, STEP, START_S, FINISH_S, RUNOUT_END, HALF_W, OFF, KICK
   scene.add(m);
 }
 
-// course poles every 25m
+// race gates every 25 m (alternating red and blue, like giant slalom), plus a blue pair at each jump
 {
-  const n = Math.floor(FINISH_S / 25) * 2;
-  const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.07, 0.07, 2.2, 6), new THREE.MeshStandardMaterial({ color: 0x2c3442 }), n);
-  const flag = new THREE.InstancedMesh(new THREE.BoxGeometry(0.06, 0.55, 0.8), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), n);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), F = mkF();
-  const cA = new THREE.Color(0xff6a2b), cB = new THREE.Color(0x2b7bff);
+  const marks = [];
   let j = 0;
-  for (let s = START_S; s < FINISH_S && j < n; s += 25) {
+  for (let s = START_S + 20; s < FINISH_S - 5; s += 25) marks.push([s, j++ % 2 ? SC.GATE_BLUE : SC.GATE_RED]);
+  for (const k of KICKERS) marks.push([k + 12.3, SC.GATE_BLUE], [k + 0.5, SC.GATE_BLUE]);
+  const im = new THREE.InstancedMesh(SC.gateGeo(), SC.gateMat(), marks.length * 2);
+  const m = new THREE.Matrix4(), F = mkF(), col = new THREE.Color();
+  let n = 0;
+  for (const [s, c] of marks) {
     frame(s, F);
     for (const side of [-1, 1]) {
-      if (j >= n) break;
-      const u = side * (HALF_W + 1.4);
-      const base = F.p.clone().addScaledVector(F.r, u).addScaledVector(UP, bankH(F.i, u));
-      q.setFromRotationMatrix(new THREE.Matrix4().makeBasis(F.r, UP, F.t.clone().negate()));
-      m.compose(base.clone().addScaledVector(UP, 1.1), q, new V(1, 1, 1));
-      pole.setMatrixAt(j, m);
-      m.compose(base.clone().addScaledVector(UP, 1.85).addScaledVector(F.t, -0.42), q, new V(1, 1, 1));
-      flag.setMatrixAt(j, m);
-      flag.setColorAt(j, side < 0 ? cA : cB);
-      j++;
+      const u = side * (HALF_W + 1.8);
+      const base = F.p.clone().addScaledVector(F.r, u).addScaledVector(UP, bankH(F.i, u) - 0.05);
+      m.makeBasis(F.r.clone().multiplyScalar(side), UP, F.t.clone().multiplyScalar(-side)).setPosition(base);
+      im.setMatrixAt(n, m); im.setColorAt(n, col.set(c)); n++;
     }
   }
-  pole.count = flag.count = j;
-  pole.castShadow = flag.castShadow = true;
-  scene.add(pole, flag);
+  im.castShadow = true; im.frustumCulled = false;
+  scene.add(im);
 }
 
 // trees: detailed spruces, split into chunks so far-away ones are culled
 const treeChunks = [];
 {
   // far: cheap low-poly cones; near: detailed spruces with bark + needle cards
-  const variants = [MD.makeSpruceGeo(7, 9, 2.6, 1), MD.makeSpruceGeo(6, 7, 2.2, 2, 0.7), MD.makeSpruceGeo(8, 11, 2.9, 3, 0.45)];
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.88, color: 0xc8d4cc });
   const hq = [makeSpruceHQ(1, 9, 2.6), makeSpruceHQ(2, 7, 2.2), makeSpruceHQ(3, 11, 2.9)];
   const hqM = spruceMaterials();
-  const CH = 40; // samples per chunk (100m)
+  // far away, each spruce is a pair of flat cards showing a picture of the detailed tree
+  const variants = SC.farTreeVariants(renderer, [[1, 9, 2.6], [2, 7, 2.2], [3, 11, 2.9]], hq, hqM, scene.environment);
+  const CH = CHUNK;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), col = new THREE.Color();
   for (let c0 = 0; c0 <= NS; c0 += CH) {
     const lists = variants.map(() => []);
@@ -187,20 +169,20 @@ const treeChunks = [];
         const side = srand() < 0.5 ? -1 : 1;
         const near = srand() < 0.6;
         const u = side * (near ? srange(15.5, 30) : srange(30, 60));
-        const pos = P[i].clone().addScaledVector(R[i], u).addScaledVector(UP, bankH(i, u) - 0.4);
+        const pos = P[i].clone().addScaledVector(R[i], u).addScaledVector(UP, terrH(i, u) - 0.4);
         const sc = srange(0.75, 1.5);
         q.setFromAxisAngle(UP, srand() * 6.28);
         m.compose(pos, q, new V(sc, sc * srange(0.9, 1.2), sc));
         lists[Math.floor(srand() * variants.length)].push(m.clone());
       }
     }
-    const chunk = { s: (c0 + CH / 2) * STEP, near: [], far: [] };
+    const chunk = { s: (c0 + CH / 2) * STEP, near: [], far: [], mid: [] };
     lists.forEach((list, vi) => {
       if (!list.length) return;
       const tints = list.map(() => new THREE.Color(srange(0.85, 1.08), srange(0.9, 1.1), srange(0.85, 1.02)));
-      const im = new THREE.InstancedMesh(variants[vi], mat, list.length);
+      const im = new THREE.InstancedMesh(variants[vi].geo, variants[vi].mat, list.length);
       list.forEach((mm, j) => { im.setMatrixAt(j, mm); im.setColorAt(j, tints[j]); });
-      im.computeBoundingSphere(); im.receiveShadow = true;
+      im.computeBoundingSphere();
       scene.add(im); chunk.far.push(im);
       for (const part of ['trunk', 'foliage', 'core']) {
         const nm = new THREE.InstancedMesh(hq[vi][part], hqM[part], list.length);
@@ -213,150 +195,69 @@ const treeChunks = [];
   }
 }
 
-// log cabins near the start, wooden fences along the banks
+// log cabins near the start, split-rail fences along the course
 const chimneys = [];
 {
   const spots = [[12, -30, 0.3], [40, 32, -0.4], [75, -38, 0.1], [140, 34, 0.6], [900, -34, 0.2], [1500, 36, -0.3]];
-  for (const [s, u, rot] of spots) {
-    if (s > FINISH_S) continue;
-    const c = MD.makeCabin();
+  spots.forEach(([s, u, rot], k) => {
+    if (s > FINISH_S) return;
+    const c = SC.makeCabin(k + 1);
     const F = frame(s, mkF());
-    c.position.copy(F.p).addScaledVector(F.r, u).addScaledVector(UP, bankH(F.i, u) - 0.3);
+    c.position.copy(F.p).addScaledVector(F.r, u).addScaledVector(UP, terrH(F.i, u) - 0.35);
     c.lookAt(F.p.clone().addScaledVector(UP, c.position.y - F.p.y));
     c.rotateY(Math.PI + rot);
     scene.add(c);
     chimneys.push(c);
-  }
-  const posts = [], rails = [];
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), F = mkF(), F2 = mkF();
+  });
+  // fences: one merged span (post, rails, settled snow) instanced per 100 m chunk
+  const spanGeo = SC.fenceSpanGeo(), lists = treeChunks.map(() => []);
+  const m = new THREE.Matrix4(), F = mkF(), F2 = mkF(), X = new V(), Z = new V();
   for (let s = START_S - 20; s < RUNOUT_END + 10; s += 3) {
+    frame(s, F); frame(s + 3, F2);
     for (const side of [-1, 1]) {
       const u = side * 13.2;
-      frame(s, F); frame(s + 3, F2);
       const a = F.p.clone().addScaledVector(F.r, u).addScaledVector(UP, bankH(F.i, u));
       const b = F2.p.clone().addScaledVector(F2.r, u).addScaledVector(UP, bankH(F2.i, u));
-      q.setFromRotationMatrix(new THREE.Matrix4().makeBasis(F.r, UP, F.t.clone().negate()));
-      m.compose(a.clone().addScaledVector(UP, 0.55), q, new V(1, 1, 1)); posts.push(m.clone());
-      for (const h of [0.45, 0.9]) {
-        const mid = a.clone().lerp(b, 0.5).addScaledVector(UP, h);
-        const dir = b.clone().sub(a);
-        const rq = new THREE.Quaternion().setFromUnitVectors(new V(0, 0, 1), dir.clone().normalize());
-        m.compose(mid, rq, new V(1, 1, dir.length())); rails.push(m.clone());
-      }
+      Z.subVectors(b, a).multiplyScalar(1 / 3);
+      X.crossVectors(UP, Z).normalize();
+      m.makeBasis(X, UP, Z).setPosition(a);        // posts stay upright, rails follow the slope
+      lists[clamp(Math.floor(s / STEP / CHUNK), 0, lists.length - 1)].push(m.clone());
     }
   }
-  const woodM = new THREE.MeshStandardMaterial({ color: 0x6b4a32, roughness: 0.9 });
-  const pm = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 1.1, 0.14), woodM, posts.length);
-  posts.forEach((mm, j) => pm.setMatrixAt(j, mm));
-  const rm = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.1, 1.02), woodM, rails.length);
-  rails.forEach((mm, j) => rm.setMatrixAt(j, mm));
-  pm.castShadow = rm.castShadow = true;
-  scene.add(pm, rm);
+  lists.forEach((list, ci) => {
+    if (!list.length) return;
+    const im = new THREE.InstancedMesh(spanGeo, SC.woodMat(), list.length);
+    list.forEach((mm, j) => im.setMatrixAt(j, mm));
+    im.computeBoundingSphere(); im.castShadow = true; im.receiveShadow = true;
+    scene.add(im); treeChunks[ci].mid.push(im);
+  });
 }
 
-// mountain range: a ridged heightfield ring all around the valley
+// mountain range all around the valley
 {
   let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
   for (const p of P) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
-  const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
-  const A = (maxX - minX) / 2 + 150, B = (maxZ - minZ) / 2 + 150;
-  // base height follows the track's descent along z
-  const baseY = (z) => {
-    const f = clamp((z - P[0].z) / (P[NS].z - P[0].z), 0, 1);
-    const i = Math.round(f * NS);
-    return P[i].y;
-  };
-  const SEG = 220, RINGS = 26;
-  const pos = [], col = [], idx = [];
-  const snowC = new THREE.Color(0xf4f8fd), rockC = new THREE.Color(0x6f7680), rockD = new THREE.Color(0x4c535c), forestC = new THREE.Color(0x1f3a2c);
-  const ridged = (x, y) => 1 - Math.abs(MD.noise3(x, y, 3.1));
-  const H = [];
-  for (let rI = 0; rI <= RINGS; rI++) {
-    const r = 1 + (rI / RINGS) * 1.6;
-    for (let sI = 0; sI <= SEG; sI++) {
-      const th = (sI / SEG) * Math.PI * 2;
-      const x = cx + Math.cos(th) * A * r, z = cz + Math.sin(th) * B * r;
-      const k = (r - 1) / 1.6;
-      const px = Math.cos(th) * 7, pz = Math.sin(th) * 7;
-      const ridge = ridged(px + r * 2.2, pz + r * 2.2) * 0.65 + ridged(px * 2.3 + r * 5, pz * 2.3) * 0.25 + MD.noise3(px * 6, pz * 6, r * 8) * 0.1;
-      const h = Math.pow(Math.min(1, k * 1.6), 1.3) * (180 + ridge * 420) + ridge * 40 * k - 30 * (1 - k);
-      H.push(h);
-      pos.push(x, baseY(z) + h, z);
-    }
-  }
-  for (let rI = 0; rI < RINGS; rI++) for (let sI = 0; sI < SEG; sI++) {
-    const a = rI * (SEG + 1) + sI, b = a + 1, c = a + SEG + 1, d = c + 1;
-    idx.push(a, c, b, b, c, d);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  const nrm = geo.attributes.normal, cc = new THREE.Color();
-  for (let i = 0; i < H.length; i++) {
-    const ny = Math.abs(nrm.getY(i)), h = H[i];
-    const x = pos[i * 3], z = pos[i * 3 + 2];
-    cc.copy(rockC).lerp(rockD, Math.max(0, MD.noise3(x * 0.02, h * 0.03, z * 0.02)));
-    const snowK = THREE.MathUtils.smoothstep(ny + MD.noise3(x * 0.03, z * 0.03, 1) * 0.15, 0.62, 0.8);
-    cc.lerp(snowC, snowK);
-    if (h < 120 && MD.noise3(x * 0.05, z * 0.05, 7) > -0.1 && ny > 0.55) cc.lerp(forestC, THREE.MathUtils.smoothstep(120 - h, 0, 50) * 0.85);
-    col.push(cc.r, cc.g, cc.b);
-  }
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  const range = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, normalMap: MD.rockNormal(), normalScale: new THREE.Vector2(0.4, 0.4) }));
-  range.frustumCulled = false;
-  scene.add(range);
+  const baseY = (z) => P[Math.round(clamp((z - P[0].z) / (P[NS].z - P[0].z), 0, 1) * NS)].y;
+  scene.add(SC.makeRange({ cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, A: (maxX - minX) / 2 + 150, B: (maxZ - minZ) / 2 + 150, baseY }));
 }
 
-// start + finish arches
-function makeArch(s, label, checker) {
+// start + finish gates
+for (const [s, label, checker] of [[START_S + 8, 'SLEIGH RUSH', false], [FINISH_S, 'FINISH', true]]) {
   const F = frame(s, mkF());
-  const g = new THREE.Group();
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x1d2433, roughness: 0.5 });
-  for (const side of [-1, 1]) {
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.6, 7, 0.6), postMat);
-    post.position.set(side * (HALF_W + 1.6), 3.5, 0);
-    post.castShadow = true;
-    g.add(post);
-  }
-  const cv = document.createElement('canvas');
-  cv.width = 1024; cv.height = 128;
-  const x = cv.getContext('2d');
-  if (checker) {
-    for (let a = 0; a < 32; a++) for (let b = 0; b < 4; b++) { x.fillStyle = (a + b) % 2 ? '#111' : '#fff'; x.fillRect(a * 32, b * 32, 32, 32); }
-    x.fillStyle = '#ff5a1f'; x.fillRect(312, 14, 400, 100);
-  } else { x.fillStyle = '#ff5a1f'; x.fillRect(0, 0, 1024, 128); }
-  x.fillStyle = '#fff'; x.font = 'italic 900 84px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.fillText(label, 512, 66);
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const banner = new THREE.Mesh(new THREE.BoxGeometry(2 * HALF_W + 3.8, 1.6, 0.3), [postMat, postMat, postMat, postMat, new THREE.MeshStandardMaterial({ map: tex }), new THREE.MeshStandardMaterial({ map: tex })]);
-  banner.position.set(0, 6.6, 0);
-  banner.castShadow = true;
-  g.add(banner);
+  const g = SC.makeArch(label, checker, HALF_W, bankH(F.i, HALF_W + 2.8));
   g.position.copy(F.p);
   g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(F.r, UP, F.t.clone().negate()));
   scene.add(g);
 }
-makeArch(START_S + 8, 'SLEIGH RUSH', false);
-makeArch(FINISH_S, 'FINISH', true);
 
-{
-  const lipM = new THREE.MeshStandardMaterial({ color: 0x9fd8ff, emissive: 0x4fb4ff, emissiveIntensity: 1.4, roughness: 0.4 });
-  const flagM = new THREE.MeshStandardMaterial({ color: 0xff6a2b, roughness: 0.6 });
-  for (const k of KICKERS) {
-    const F = frame(k + 12.5, mkF());
-    const lip = new THREE.Mesh(new THREE.BoxGeometry(2 * HALF_W + 2, 0.08, 0.35), lipM);
-    lip.position.copy(F.p).addScaledVector(UP, groundH(k + 12.5, 0) - F.p.y + 0.05);
-    lip.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(F.r, UP, F.t.clone().negate()));
-    scene.add(lip);
-    for (const side of [-1, 1]) {
-      const u = side * (HALF_W + 1.6);
-      const f = new THREE.Mesh(new THREE.ConeGeometry(0.35, 2.4, 4), flagM);
-      f.position.copy(F.p).addScaledVector(F.r, u).addScaledVector(UP, groundH(k + 12.5, u) - F.p.y + 1.2);
-      f.castShadow = true; scene.add(f);
-    }
-  }
+// jumps: a blue dye line across the lip, the way real courses mark them
+for (const k of KICKERS) {
+  const a = [], b = [], F = mkF();
+  const pt = (s, u) => frame(s, F).p.clone().addScaledVector(F.r, u).setY(groundH(s, u) + 0.04);
+  for (let u = -HALF_W - 0.5; u <= HALF_W + 0.51; u += 1) { a.push(pt(k + 12.0, u)); b.push(pt(k + 12.6, u)); }
+  const line = new THREE.Mesh(SC.stripGeo(a, b, 8), SC.dyeMat());
+  line.receiveShadow = true;
+  scene.add(line);
 }
 
 // ---------------------------------------------------------------- models
@@ -386,15 +287,6 @@ const sim = new RaceSim();
 const obstacles = sim.obstacles;
 const pickups = sim.pickups;
 const rockGeos = [0, 1, 2, 3, 4, 5].map((k) => MD.makeRockGeoHQ(k * 7.3 + 1));
-const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, envMapIntensity: 0.6, normalMap: MD.rockNormal(), normalScale: new THREE.Vector2(0.8, 0.8) });
-function makeRock(o) {
-  const m = new THREE.Mesh(rockGeos[o.geo], rockMat);
-  m.scale.set(o.sx, o.sy, o.sz);
-  m.position.y = 0.12;
-  m.castShadow = true; m.receiveShadow = true;
-  const g = new THREE.Group(); g.add(m);
-  return g;
-}
 
 function placeObject(obj, s, u, lift = 0) {
   const F = frame(s, mkF());
@@ -403,13 +295,13 @@ function placeObject(obj, s, u, lift = 0) {
 }
 
 for (const o of obstacles) {
-  o.mesh = o.snowman ? MD.makeSnowman() : makeRock(o);
+  o.mesh = o.snowman ? SC.makeSnowman(obstacles.indexOf(o) + 1) : SC.makeRock(rockGeos[o.geo], o);
   placeObject(o.mesh, o.s, o.u);
-  if (!o.snowman) o.mesh.rotation.y += o.yaw;
+  if (!o.snowman) o.mesh.children[0].rotation.y = o.yaw; else o.mesh.rotateY((obstacles.indexOf(o) * 0.7) % 0.8 - 0.4);
   scene.add(o.mesh);
 }
 for (const p of pickups) {
-  p.mesh = p.kind === 'ammo' ? MD.makePile() : MD.makeGift();
+  p.mesh = p.kind === 'ammo' ? SC.makePile() : SC.makeGift(pickups.indexOf(p));
   placeObject(p.mesh, p.s, p.u, p.kind === 'ammo' ? 0 : 0.9);
   scene.add(p.mesh);
 }
@@ -1151,6 +1043,8 @@ function loop(now) {
     const d2 = Math.hypot(camera.position.x - (F2.p.x + F2.r.x * r.u), camera.position.z - (F2.p.z + F2.r.z * r.u));
     r.mesh.visible = d1 > 3.2 && d2 > 2.6;
   }
+  // debug free camera in course coordinates: __cam = {s,u,h, ls,lu,lh, fov}
+  if (window.__cam) { const c = window.__cam; camera.position.copy(at(c.s, c.u, groundH(c.s, c.u) + c.h)); camera.lookAt(at(c.ls, c.lu, groundH(c.ls, c.lu) + c.lh)); camera.fov = c.fov || 50; camera.updateProjectionMatrix(); }
   updateParticles(dt);
   updateFireworks(dt);
   updateSnow(dt, camera.position);
@@ -1162,12 +1056,13 @@ function loop(now) {
   sun.target.position.copy(focus);
 
   // cull far tree chunks
-  const fs = state === 'menu' ? START_S : player.s;
+  const fs = window.__cam ? window.__cam.s : state === 'menu' ? START_S : player.s;
   for (const c of treeChunks) {
     const d = c.s - fs;
     const near = d > Q.nearBack && d < Q.nearFwd;
     for (const m of c.near) m.visible = near;
-    for (const m of c.far) m.visible = !near && d > -180 && d < 760;
+    for (const m of c.far) m.visible = !near && d > -180 && d < 1150;
+    for (const m of c.mid) m.visible = d > -170 && d < 620;
   }
   // chimney smoke
   for (const c of chimneys) {
@@ -1194,7 +1089,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__game = { simCore: sim, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
+window.__game = { simCore: sim, pickups, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
   for (let t = 0; t < sec; t += 1 / 30) {
     if (state === 'countdown') { countdown -= 1 / 30; if (countdown <= 0) state = 'race'; }
     if (state === 'race' && endTimer > 0) { endTimer -= 1 / 30; if (endTimer <= 0) { showResults(); break; } }
