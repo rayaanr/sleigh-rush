@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { Hub, wireRacer, wireBall } from '../src/server/hub.ts';
 import { RaceSim, makeRacer } from '../src/shared/sim.ts';
 import { PROTOCOL, type ServerMsg } from '../src/shared/protocol.ts';
+import { Board, pointsFor } from '../src/server/board.ts';
 
 /** a headless player: its own sim, own sleigh on autopilot, everyone else from the server */
 class FakeClient {
@@ -44,7 +45,7 @@ describe('hub: quick race with 2 players + 6 bots', () => {
     let now = 1000;
     const hub = new Hub(() => now);
     const a = new FakeClient(hub, 'Rayaan'), b = new FakeClient(hub, 'Dev<script>');
-    for (const c of [a, b]) { hub.open(c.conn, { code: 'LK', name: 'Sri Lanka' }); c.say({ t: 'hello', v: PROTOCOL, name: c.name }); c.say({ t: 'quick' }); }
+    for (const c of [a, b]) { hub.open(c.conn, c === a ? { code: 'LK', name: 'Sri Lanka' } : { code: 'IN', name: 'India' }); c.say({ t: 'hello', v: PROTOCOL, name: c.name }); c.say({ t: 'quick' }); }
     const lobby = b.inbox.filter((m) => m.t === 'lobby').pop() as any;
     expect(lobby.players.map((p: any) => p.name)).toEqual(['Rayaan', 'Devscript']);
     expect(lobby.mode).toBe('quick');
@@ -67,6 +68,11 @@ describe('hub: quick race with 2 players + 6 bots', () => {
     for (const h of humans) { expect(h.est).toBe(false); expect(h.time).toBeGreaterThan(50); }
     expect(a.closed || b.closed).toBe(false);
     expect(hub.stats.rooms).toBe(0);
+    // both humans finished, so both scored, and their countries got the points
+    const board = hub.board.top();
+    expect(board.map((r) => r.code).sort()).toEqual(['IN', 'LK']);
+    const placeA = a.results.findIndex((r: any) => r.k === a.you) + 1;
+    expect(hub.board.top().find((r) => r.code === 'LK')!.points).toBeGreaterThanOrEqual(pointsFor(placeA, 0));
     console.log('race secs', (steps / 60 - 12).toFixed(1), 'results', a.results.map((r: any) => `${r.k}:${r.time.toFixed(1)}${r.est ? '~' : ''}`).join(' '), 'hits taken', a.hitsTaken, b.hitsTaken);
     vi.useRealTimers();
   });
@@ -98,5 +104,18 @@ describe('hub: quick race with 2 players + 6 bots', () => {
     expect(c.inbox.some((m) => m.t === 'error')).toBe(true);
     for (let i = 0; i < 100; i++) c.say({ t: 'ping', c: i });
     expect(c.closed).toBe(true);
+  });
+});
+
+describe('board', () => {
+  it('sums by country, ranks, ignores junk, saves', async () => {
+    const saved: any[] = [];
+    const b = new Board({ kind: 'test', load: async () => [{ code: 'US', name: 'United States', points: 50, races: 1, wins: 0 }], save: async (r) => { saved.push(r); } });
+    await b.ready;
+    b.add('LK', 'Sri Lanka', 100, true); b.add('LK', 'Sri Lanka', 30, false); b.add('xx', 'bad', 10, false); b.add('IN', 'India', 0, false);
+    expect(b.top().map((r) => [r.code, r.points, r.races, r.wins])).toEqual([['LK', 130, 2, 1], ['US', 50, 1, 0]]);
+    expect(b.rankOf('US')).toBe(2);
+    await b.flush();
+    expect(saved.at(-1)[0].code).toBe('LK');
   });
 });

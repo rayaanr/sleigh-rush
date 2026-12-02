@@ -707,6 +707,7 @@ function finishRacer(r) {
 
 function showResults() {
   state = 'results';
+  const wasOnline = online, onlineAwards = online && serverResults ? serverResults.awards : null;
   let rk;
   if (online && serverResults) {
     for (const x of serverResults) { const r = racers[x.k]; if (!(r.player && r.finished)) r.finishTime = x.time; }
@@ -715,7 +716,6 @@ function showResults() {
     racers.forEach((r) => { if (!r.finished) { r.finishTime = sim.time + (FINISH_S - r.s) / Math.max(20, r.v); } });
     rk = [...racers].sort((a, b) => a.finishTime - b.finishTime);
   }
-  const pts = [100, 80, 65, 50, 40, 30, 20, 10];
   const place = rk.indexOf(player) + 1;
   const suf = place === 1 ? 'st' : place === 2 ? 'nd' : place === 3 ? 'rd' : 'th';
   $('rkN').textContent = place; $('rkS').textContent = suf;
@@ -723,10 +723,11 @@ function showResults() {
   $('results').dataset.place = place <= 3 ? 'top' : 'rest';
   $('stTime').textContent = fmt(player.finishTime);
   $('stHits').textContent = player.hits || 0;
-  $('stPtsLbl').textContent = net.country.name ? 'Points for ' + net.country.name : 'Points';
-  const target = pts[place - 1];
+  const award = onlineAwards ? onlineAwards.find((a) => a.k === player.k) : null;
+  const target = award ? award.pts : 0;
+  $('stPtsLbl').textContent = !wasOnline ? 'Practice: no points' : award && net.country.name ? 'Points for ' + net.country.name : 'Points';
   let shown = 0;
-  const tick = () => { shown = Math.min(target, shown + Math.ceil(target / 25)); $('stPts').textContent = '+' + shown; if (shown < target) requestAnimationFrame(tick); };
+  const tick = () => { if (!target) { $('stPts').textContent = '0'; return; } shown = Math.min(target, shown + Math.ceil(target / 25)); $('stPts').textContent = '+' + shown; if (shown < target) requestAnimationFrame(tick); };
   $('stPts').textContent = '+0'; setTimeout(tick, 700);
   const lead = rk[0].finishTime;
   $('resList').innerHTML = rk.map((r, i) => `<li class="${r.player ? 'me' : ''} p${i + 1}" style="animation-delay:${200 + i * 90}ms">
@@ -1017,7 +1018,7 @@ function renderLobby(m) {
 net.onMsg = (m) => {
   switch (m.t) {
     case 'welcome':
-      paintNet();
+      paintNet(); loadBoard();
       if (linkCode && state === 'menu' && !window.__autoJoined) { window.__autoJoined = true; $('joinForm').requestSubmit(); }
       break;
     case 'lobby': if (state === 'lobby') renderLobby(m); break;
@@ -1054,13 +1055,34 @@ net.onMsg = (m) => {
     case 'left': if (online) feed(`<b>${esc(racers[m.k].name)}</b> left the race`); break;
     case 'results':
       if (!online) break;
-      serverResults = m.list;
+      serverResults = m.list; serverResults.awards = m.awards || [];
+      setTimeout(loadBoard, 4500);
       // the race is over even if I'm still sliding down
       if (state === 'race' && !player.finished) showResults();
       break;
   }
 };
 net.connect(myName());
+
+// ---- country leaderboard (points from online races)
+async function loadBoard() {
+  try {
+    const res = await fetch('/api/leaderboard', { cache: 'no-store' });
+    if (!res.ok) throw new Error(String(res.status));
+    const d = await res.json();
+    const myCode = net.country.code || d.you?.code;
+    const rows = d.rows.slice(0, 5);
+    if (d.you?.row && d.you.rank > 5) rows.push({ ...d.you.row, rank: d.you.rank });
+    $('boardList').innerHTML = rows.length
+      ? rows.map((r) => `<li class="${r.code === myCode ? 'me' : ''}"${r.rank ? ` style="counter-set:b ${r.rank - 1}"` : ''}><span class="flag">${esc(r.code)}</span><span class="cn">${esc(r.name)}</span><span class="pt">${r.points.toLocaleString()}</span></li>`).join('')
+      : '<li class="empty">No points yet. Win a race to put your country on the board.</li>';
+    const nm = net.country.name;
+    $('boardYou').textContent = !nm ? '' : d.you?.rank ? `${nm} is #${d.you.rank}. Every online race adds points.` : `Race online to score points for ${nm}.`;
+  } catch (e) {
+    $('boardList').innerHTML = '<li class="empty">Leaderboard is offline right now.</li>';
+  }
+}
+loadBoard();
 
 /** every frame online: send my sleigh, place everyone else from the server's snapshots */
 function netFrame(dt) {

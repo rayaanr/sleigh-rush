@@ -35,7 +35,7 @@ export type ServerMsg =
   | { t: 'hit'; target: number; by: number; id: string }
   | { t: 'fin'; k: number; time: number }
   | { t: 'left'; k: number }
-  | { t: 'results'; list: { k: number; time: number; est: boolean }[] }
+  | { t: 'results'; list: { k: number; time: number; est: boolean }[]; awards: { k: number; pts: number }[] }
   | { t: 'pong'; c: number; s: number }
   | { t: 'error'; msg: string };
 

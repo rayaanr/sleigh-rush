@@ -68,6 +68,22 @@ button{font-family:inherit}
 .lobbyCard .row .gift{flex:1}
 @media (max-width:760px){.joinCard{max-width:none}}
 
+
+/* country leaderboard */
+.side{display:flex;flex-direction:column;gap:14px;min-width:0}
+.board{background:var(--card);color:var(--ink);border-radius:16px;padding:16px 18px;box-shadow:0 14px 34px rgba(0,0,0,.18)}
+.boardHead{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}.boardHead h2{margin:0;font-size:17px;font-weight:600}
+#boardList{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:15px;counter-reset:b}
+#boardList li{display:flex;align-items:center;gap:9px;padding:5px 8px;border-radius:9px;counter-increment:b}
+#boardList li:before{content:counter(b);width:18px;font-weight:700;color:var(--muted);font-size:13px}
+#boardList li.me{background:#fdeced;color:var(--red-d);font-weight:600}
+#boardList li .cn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#boardList li .pt{font-weight:600;font-variant-numeric:tabular-nums}
+#boardList li.empty{color:var(--muted);font-size:14px}#boardList li.empty:before{content:none}
+.boardYou{margin:8px 0 0;font-size:13px;color:var(--muted)}.boardYou:empty{display:none}
+@media (max-width:860px){body #menu{overflow-y:auto;align-content:start;-webkit-overflow-scrolling:touch}.side{gap:12px}#boardList li:nth-child(n+4):not(.me){display:none}}
+@media (max-height:500px){.board{padding:12px 14px}#boardList li:nth-child(n+4):not(.me){display:none}.howto{display:none}}
+
 /* HUD */
 #hud{position:fixed;inset:0;pointer-events:none}
 .pill{background:rgba(255,255,255,.92);color:var(--ink);border-radius:12px;box-shadow:0 4px 14px rgba(0,0,0,.12)}
@@ -177,6 +193,12 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
       <div class="statusRow"><span id="net" class="net">Connecting…</span><button id="gfx" class="linkbtn" type="button">Graphics: Auto</button></div>
     </div>
   </div>
+  <div class="side">
+  <div class="board" id="board">
+    <div class="boardHead"><h2>Country leaderboard</h2><span class="note">Online races</span></div>
+    <ol id="boardList"><li class="empty">Loading…</li></ol>
+    <p id="boardYou" class="boardYou"></p>
+  </div>
   <div class="howto">
     <h2 class="xmas">How to play</h2>
     <ul class="hand">
@@ -188,6 +210,7 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
       <li>Blue rings refill snowballs, gifts boost you</li>
       <li class="keyonly"><span class="k">M</span> Sound on or off</li>
     </ul>
+  </div>
   </div>
 </div>
 

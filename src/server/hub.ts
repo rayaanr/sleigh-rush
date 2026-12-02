@@ -4,6 +4,7 @@ import { RaceSim, makeRacer, START_DELAY, type Racer } from '../shared/sim.ts';
 import { FINISH_S, WALL } from '../shared/track.ts';
 import { clamp } from '../shared/math.ts';
 import { wireRacer, wireBall } from '../shared/wire.ts';
+import { Board, pointsFor } from './board.ts';
 export { wireRacer, wireBall };
 import {
   PROTOCOL, SNAP_HZ, MAX_RACERS, QUICK_LOBBY_SECS, FINISH_GRACE_SECS, RACE_MAX_SECS, ROOM_CODE_CHARS,
@@ -43,7 +44,7 @@ class Room {
 export class Hub {
   private players = new Map<Conn, Player>();
   private rooms = new Map<string, Room>();
-  constructor(private now: () => number = () => performance.now()) {}
+  constructor(private now: () => number = () => performance.now(), public board: Board = new Board()) {}
 
   get stats() { return { players: this.players.size, rooms: this.rooms.size }; }
 
@@ -217,7 +218,17 @@ export class Hub {
         ? { k: r.k, time: r.finishTime, est: false }
         : { k: r.k, time: sim.time + Math.max(0, FINISH_S - r.s) / Math.max(20, r.v), est: true });
       list.sort((a, b) => a.time - b.time);
-      this.broadcast(room, { t: 'results', list });
+      // points for each human who actually crossed the line, credited to their country
+      const awards: { k: number; pts: number }[] = [];
+      for (const m of room.members) {
+        const r = m.k >= 0 ? sim.racers[m.k] : null;
+        if (!r || !r.finished || r.finishTime < 30) continue;
+        const place = list.findIndex((x) => x.k === r.k) + 1;
+        const pts = pointsFor(place, r.hits);
+        awards.push({ k: r.k, pts });
+        this.board.add(m.country.code, m.country.name, pts, place === 1);
+      }
+      this.broadcast(room, { t: 'results', list, awards });
       for (const m of room.members) { m.room = null; m.k = -1; }
       room.members = [];
       this.rooms.delete(room.code);
