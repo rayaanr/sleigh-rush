@@ -586,6 +586,7 @@ function startCountdown() {
 }
 
 function finishRacer(r) {
+  if (r.player) buzz([40, 60, 40]);
   if (online && r.player) net.send({ t: 'fin', time: r.finishTime });
   if (r.player) {
     const place = ranking().indexOf(r) + 1;
@@ -639,12 +640,15 @@ const tmpM = new THREE.Matrix4(), tmpV = new V();
 /** world position of a point on the course, h metres above the course centreline height */
 function at(s, u, y) { frame(s, F2); return F2.p.clone().addScaledVector(F2.r, u).setY(y); }
 
+// short buzz on phones that support it (Android; iOS ignores it)
+const buzz = (p) => { try { if (navigator.vibrate) navigator.vibrate(p); } catch (err) { /* not allowed yet */ } };
+
 function handleEvent(e) {
   switch (e.t) {
     case 'throw': {
       window.__throws = (window.__throws || 0) + 1;
       if (e.r.mesh.userData.rider) triggerThrow(e.r.mesh.userData.rider);
-      if (e.r.player) { sfx.throw(1); if (online) net.send({ t: 'throw', b: wireBall(e.ball) }); }
+      if (e.r.player) { buzz(12); sfx.throw(1); if (online) net.send({ t: 'throw', b: wireBall(e.ball) }); }
       const mesh = new THREE.Mesh(ballGeo, ballMat);
       mesh.castShadow = true;
       scene.add(mesh); ballMeshes.set(e.ball.id, mesh);
@@ -657,7 +661,7 @@ function handleEvent(e) {
       burst(at(e.ball.s, e.ball.u, e.ball.y), 30, 5);
       if (hit.player || by.player) sfx.hit(1);
       feed(`${who(by)} hit ${who(hit)} with a snowball`);
-      if (hit.player) { toast('Hit!', '#ffffff'); shake = 0.45; }
+      if (hit.player) { toast('Hit!', '#ffffff'); shake = 0.45; buzz(70); }
       if (by.player) toast('Nice shot', '#ffffff');
       break;
     }
@@ -680,16 +684,16 @@ function handleEvent(e) {
     case 'snowman':
       e.o.mesh.visible = false;
       burst(at(e.o.s, e.o.u, groundH(e.o.s, e.o.u) + 1), 50, 7);
-      if (e.r.player) { sfx.smash(0.8); toast('Snowman', '#ffffff'); shake = Math.max(shake, 0.4); feed(`${who(e.r)} smashed a snowman`); }
+      if (e.r.player) { buzz(45); sfx.smash(0.8); toast('Snowman', '#ffffff'); shake = Math.max(shake, 0.4); feed(`${who(e.r)} smashed a snowman`); }
       break;
     case 'rock':
       burst(at(e.o.s, e.o.u, groundH(e.o.s, e.o.u) + 1), 30, 5);
-      if (e.r.player) { sfx.crash(0.8); toast('Oof!', '#ffffff'); shake = Math.max(shake, 0.55); feed(`${who(e.r)} hit a rock`); }
+      if (e.r.player) { buzz(90); sfx.crash(0.8); toast('Oof!', '#ffffff'); shake = Math.max(shake, 0.55); feed(`${who(e.r)} hit a rock`); }
       break;
     case 'pickup':
       e.p.mesh.visible = false;
       burst(at(e.p.s, e.p.u, groundH(e.p.s, e.p.u) + 1), 16, 4);
-      if (e.r.player) { if (e.p.kind === 'ammo') { toast('+3 snowballs', '#ffffff'); sfx.pickup(); } else { toast('Boost', '#ffffff'); sfx.boost(); } }
+      if (e.r.player) { buzz(15); if (e.p.kind === 'ammo') { toast('+3 snowballs', '#ffffff'); sfx.pickup(); } else { toast('Boost', '#ffffff'); sfx.boost(); } }
       break;
     case 'bump':
       if ((e.a.player || e.b.player) && -e.rel > 2) { shake = Math.max(shake, clamp(-e.rel * 0.05, 0.1, 0.4)); if (-e.rel > 6) toast('Bump!', '#fff'); }
@@ -1085,7 +1089,9 @@ function loop(now) {
     const p = r.mesh.position, d1 = camera.position.distanceTo(p);
     frame(r.s + 3.5, F2);
     const d2 = Math.hypot(camera.position.x - (F2.p.x + F2.r.x * r.u), camera.position.z - (F2.p.z + F2.r.z * r.u));
-    r.mesh.visible = d1 > 3.4 && d2 > 3.4;
+    // anything between the camera and your own sleigh would fill the screen: hide it
+    const lim = camera.aspect < 1 ? 7 : 5.2;
+    r.mesh.visible = d1 > lim && d2 > lim;
   }
   // debug free camera in course coordinates: __cam = {s,u,h, ls,lu,lh, fov}
   if (window.__cam) { const c = window.__cam; camera.position.copy(at(c.s, c.u, groundH(c.s, c.u) + c.h)); camera.lookAt(at(c.ls, c.lu, groundH(c.ls, c.lu) + c.lh)); camera.fov = c.fov || 50; camera.updateProjectionMatrix(); }
