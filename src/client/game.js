@@ -828,22 +828,51 @@ const myName = () => cleanName(nameEl.value);
 nameEl.addEventListener('change', () => { try { localStorage.setItem('sr-name', nameEl.value.trim()); } catch (e) { /* ignore */ } net.setName(myName()); });
 
 const STATUS = { connecting: 'Connecting…', waking: 'Waking up the mountain…', online: 'Online', offline: 'Offline: practice still works' };
+let live = null;             // what the server says is happening right now
 function paintNet() {
   netEl.className = 'net ' + (net.status === 'online' ? 'on' : net.status === 'offline' ? 'off' : 'wait');
-  netEl.textContent = net.status === 'online' && net.country.name ? `Online from ${net.country.name}` : STATUS[net.status];
+  let txt = net.status === 'online' && net.country.name ? `Online from ${net.country.name}` : STATUS[net.status];
+  if (net.status === 'online' && live) {
+    if (live.racing > 0) txt += ` · ${live.racing} racing now`;
+    else if (live.online > 1) txt += ` · ${live.online} riders online`;
+  }
+  netEl.textContent = txt;
+}
+// A dropped connection (network blip, server restart) should not end anything.
+// Mid-race the other sleighs carry on locally while we reconnect and rejoin the same race;
+// in a lobby we ask for our place back. Only after LINK_PATIENCE seconds do we give up.
+const LINK_PATIENCE = 14;
+let raceId = '', linkLost = false, lostT = 0, lobbyInfo = null;
+function goOffline() {
+  linkLost = false;
+  if (!online) return;
+  for (const r of racers) if (!r.player) { r.control = 'ai'; r.human = false; }
+  online = false;
+  toast('Connection lost: racing bots', '#fff');
 }
 net.onStatus = (s) => {
   paintNet();
-  // lost the server mid-race: everyone else keeps going as bots, so the race still finishes
-  if (s !== 'online' && online) {
-    if (state === 'race' || state === 'countdown') { for (const r of racers) if (!r.player) { r.control = 'ai'; r.human = false; } online = false; toast('Connection lost', '#fff'); }
-    else if (!$('lobby').classList.contains('hide')) { showMenu(); }
+  const racing = online && (state === 'race' || state === 'countdown');
+  if (s !== 'online') {
+    if (racing && !linkLost) {
+      linkLost = true; lostT = 0;
+      for (const r of racers) if (!r.player) r.control = 'ai';     // keep everyone moving meanwhile
+      toast('Reconnecting…', '#fff');
+    } else if (state === 'lobby' && !linkLost) { linkLost = true; lostT = 0; $('lbWhen').textContent = 'Reconnecting…'; lobbyEnds = 0; }
+    return;
   }
+  if (!linkLost) return;
+  if (racing) {
+    net.send({ t: 'resume', race: raceId, k: player.k, startAt, roster: racers.map((r) => ({ k: r.k, name: r.name, flag: r.flag, human: r.human })), states: racers.map(wireRacer), fin: racers.filter((r) => r.finished).map((r) => [r.k, r.finishTime]), hits: player.hits });
+  } else if (state === 'lobby') {
+    linkLost = false;
+    if (lobbyInfo && lobbyInfo.mode === 'private') net.send({ t: 'create', code: lobbyInfo.code }); else net.send({ t: 'quick' });
+  } else linkLost = false;
 };
 paintNet();
 
 function showMenu() {
-  online = false;
+  online = false; linkLost = false;
   $('lobby').classList.add('hide'); results.classList.add('hide'); hud.classList.add('hide');
   document.body.classList.remove('inrace', 'done');
   setRoster(SOLO, 0); resetRace();
@@ -895,6 +924,7 @@ if (linkCode) $('code').value = linkCode.toUpperCase().slice(0, 4);
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 function renderLobby(m) {
+  lobbyInfo = { mode: m.mode, code: m.code };
   $('lbTitle').textContent = m.mode === 'quick' ? 'Quick race' : 'Race a friend';
   $('lbCodeRow').classList.toggle('hide', m.mode !== 'private');
   $('lbCode').textContent = m.code;
@@ -910,17 +940,26 @@ function renderLobby(m) {
 net.onMsg = (m) => {
   switch (m.t) {
     case 'welcome':
-      paintNet(); loadBoard();
+      live = m.stats; paintNet(); loadBoard();
       if (linkCode && state === 'menu' && !window.__autoJoined) { window.__autoJoined = true; $('joinForm').requestSubmit(); }
       break;
     case 'lobby': if (state === 'lobby') renderLobby(m); break;
+    case 'stats': live = m.stats; if (state === 'menu' || state === 'lobby') paintNet(); break;
+    case 'resumed':
+      linkLost = false;
+      snaps.forEach((b) => { b.length = 0; });
+      for (const r of racers) if (!r.player) r.control = 'remote';
+      toast('Back online', '#fff');
+      break;
+    case 'back': if (online) feed(`<b>${esc(racers[m.k].name)}</b> is back`); break;
     case 'error':
+      if (linkLost && online) { goOffline(); break; }     // our race is gone: finish it against bots
       if (state === 'lobby') { showMenu(); }
       netEl.textContent = m.msg; netEl.className = 'net off';
       setTimeout(paintNet, 4000);
       break;
     case 'start': {
-      online = true; serverResults = null; startAt = m.at;
+      online = true; serverResults = null; startAt = m.at; raceId = m.race; linkLost = false;
       $('lobby').classList.add('hide');
       setRoster(m.racers, m.you);
       snaps.forEach((b) => { b.length = 0; });
@@ -978,6 +1017,10 @@ loadBoard();
 
 /** every frame online: send my sleigh, place everyone else from the server's snapshots */
 function netFrame(dt) {
+  if (linkLost) {
+    lostT += dt;
+    if (lostT > LINK_PATIENCE) { if (state === 'lobby') { linkLost = false; showMenu(); } else goOffline(); }
+  }
   sendT -= dt;
   if (sendT <= 0 && (state === 'race' || state === 'countdown')) { sendT = 1 / SNAP_HZ; net.send({ t: 'st', r: wireRacer(player) }); }
   // show others ~100ms in the past so there are two snapshots to blend between
@@ -1031,6 +1074,7 @@ function loop(now) {
   }
   if (state === 'race' && endTimer > 0) { endTimer -= dt; if (endTimer <= 0) { if (!online || serverResults) showResults(); else { endTimer = 0.25; if (!waitingShown) { waitingShown = true; toast('Waiting for the others', '#fff'); } } } }
   if (online || state === 'lobby') netFrame(dt);
+  else if (state === 'menu' && net.age() > 20 * 60) net.refresh();     // connections are cut at 30 minutes: renew while idle
 
   step(dt);
   updateAudio(dt, { speed: player.v, slip: player.slip, air: player.air, racing: state === 'race' && !player.finished, menu: state === 'menu' || state === 'results' });
@@ -1092,7 +1136,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__game = { simCore: sim, pickups, info: renderer.info, applyQuality, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
+window.__game = { simCore: sim, pickups, info: renderer.info, applyQuality, net, get link() { return { online, linkLost, raceId, live }; }, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
   for (let t = 0; t < sec; t += 1 / 30) {
     if (state === 'countdown') { countdown -= 1 / 30; if (countdown <= 0) state = 'race'; }
     if (state === 'race' && endTimer > 0) { endTimer -= 1 / 30; if (endTimer <= 0) { showResults(); break; } }

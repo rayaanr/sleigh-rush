@@ -22,10 +22,10 @@ onShutdown(async () => {
 export default async (req: Request) => {
   const url = new URL(req.url);
   if (url.pathname === '/ws' && req.headers.get('upgrade') === 'websocket') {
-    const geo = getContext().geo;
+    const ctx = getContext(), geo = ctx.geo, ip = ctx.ip ?? '';
     const country = { code: geo.country?.code ?? '', name: geo.country?.name ?? '' };
     const { socket, response } = upgradeWebSocket(req, { idleTimeout: 30 });
-    socket.addEventListener('open', () => hub.open(socket, country));
+    socket.addEventListener('open', () => hub.open(socket, country, ip));
     socket.addEventListener('message', (e) => hub.message(socket, (e as MessageEvent).data));
     socket.addEventListener('close', () => hub.close(socket));
     return response;

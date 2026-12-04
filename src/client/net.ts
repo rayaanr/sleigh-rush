@@ -17,6 +17,7 @@ export class Net {
   private tries = 0;
   private pingTimer = 0;
   private firstOk = false;
+  private openedAt = 0;
 
   constructor(private url = defaultUrl()) {}
 
@@ -29,6 +30,10 @@ export class Net {
     this.send({ t: 'hello', v: PROTOCOL, name });
   }
   get online() { return this.status === 'online'; }
+  /** seconds this connection has been open */
+  age() { return this.online ? (performance.now() - this.openedAt) / 1000 : 0; }
+  /** swap to a fresh connection (used while idle, before the platform's connection time limit) */
+  refresh() { this.openedAt = performance.now(); this.ws?.close(4000, 'refresh'); }
   /** server clock now (ms) */
   serverNow() { return performance.now() + this.offset; }
   send(m: ClientMsg) {
@@ -54,6 +59,7 @@ export class Net {
       let n = 0;
       this.pingTimer = window.setInterval(() => { this.ping(); if (++n === 6) { clearInterval(this.pingTimer); this.pingTimer = window.setInterval(() => this.ping(), 4000); } }, 250);
       this.firstOk = true;
+      this.openedAt = performance.now();
       this.set('online');
     };
     ws.onmessage = (e) => {
@@ -84,7 +90,7 @@ export class Net {
     // keep trying quietly; after a few misses tell the player they can practise offline
     if (this.tries >= 3 || !this.firstOk) this.set(this.tries >= 4 ? 'offline' : 'waking');
     else this.set('connecting');
-    const wait = Math.min(8000, 400 * 2 ** Math.min(this.tries, 5));
+    const wait = this.tries === 1 ? 250 : Math.min(6000, 300 * 2 ** Math.min(this.tries, 5));
     window.setTimeout(() => this.open(), wait);
   }
 

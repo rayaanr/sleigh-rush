@@ -8,14 +8,24 @@ import { Board, pointsFor } from '../src/server/board.ts';
 class FakeClient {
   inbox: ServerMsg[] = [];
   sim: RaceSim | null = null;
-  you = -1; startAt = 0; results: any = null; hitsTaken = 0; closed = false;
+  you = -1; startAt = 0; race = ''; resumed = 0; errors: string[] = []; results: any = null; hitsTaken = 0; closed = false;
   conn = { send: (d: string) => this.inbox.push(JSON.parse(d)), close: () => { this.closed = true; } };
   constructor(public hub: Hub, public name: string) {}
   say(m: object) { this.hub.message(this.conn, JSON.stringify(m)); }
+  /** connection dropped: come back on a new socket (optionally to a replacement server) and rejoin the race */
+  reconnect(hub: Hub, country: { code: string; name: string }) {
+    this.hub.close(this.conn);
+    this.hub = hub;
+    this.conn = { send: (d: string) => this.inbox.push(JSON.parse(d)), close: () => { this.closed = true; } };
+    hub.open(this.conn, country);
+    this.say({ t: 'hello', v: PROTOCOL, name: this.name });
+    const sim = this.sim!;
+    this.say({ t: 'resume', race: this.race, k: this.you, startAt: this.startAt, roster: sim.racers.map((r) => ({ k: r.k, name: r.name, flag: r.flag, human: r.human })), states: sim.racers.map(wireRacer), fin: sim.racers.filter((r) => r.finished).map((r) => [r.k, r.finishTime]), hits: 0 });
+  }
   pump(now: number, dt: number) {
     for (const m of this.inbox.splice(0)) {
       if (m.t === 'start') {
-        this.you = m.you; this.startAt = m.at;
+        this.you = m.you; this.startAt = m.at; this.race = m.race;
         this.sim = new RaceSim();
         this.sim.racers = m.racers.map((i) => makeRacer(i.k, i.name, i.flag, i.k === m.you ? 'ai' : 'remote', i.human));
         this.sim.reset();
@@ -23,6 +33,8 @@ class FakeClient {
         for (const w of m.r) if (w[0] !== this.you) Object.assign(this.sim.racers[w[0]], { s: w[1], u: w[2], vs: w[3], vu: w[4], y: w[5], vy: w[6], psi: w[7], air: w[9] > 0 });
       } else if (m.t === 'throw' && this.sim) this.sim.addBall(m.b, this.sim.racers[m.k]);
       else if (m.t === 'results') this.results = m.list;
+      else if (m.t === 'resumed') this.resumed++;
+      else if (m.t === 'error') this.errors.push(m.msg);
     }
     const sim = this.sim;
     if (!sim || this.results) return;
@@ -117,5 +129,80 @@ describe('board', () => {
     expect(b.rankOf('US')).toBe(2);
     await b.flush();
     expect(saved.at(-1)[0].code).toBe('LK');
+  });
+});
+
+describe('dropped connections and server restarts', () => {
+  const LK = { code: 'LK', name: 'Sri Lanka' }, IN = { code: 'IN', name: 'India' };
+  function start(now: { t: number }) {
+    const hub = new Hub(() => now.t);
+    const a = new FakeClient(hub, 'Rayaan'), b = new FakeClient(hub, 'Kasun');
+    hub.open(a.conn, LK); hub.open(b.conn, IN);
+    for (const c of [a, b]) { c.say({ t: 'hello', v: PROTOCOL, name: c.name }); c.say({ t: 'quick' }); }
+    return { hub, a, b };
+  }
+  function run(now: { t: number }, hubRef: { hub: Hub }, cs: FakeClient[], until: () => boolean, maxSecs: number) {
+    const dt = 1 / 60;
+    for (let i = 0; i < maxSecs * 60 && !until(); i++) { now.t += dt * 1000; vi.advanceTimersByTime(dt * 1000); hubRef.hub.tick(); for (const c of cs) c.pump(now.t, dt); }
+  }
+
+  it('a player whose connection blips rejoins the same race and still scores', () => {
+    vi.useFakeTimers();
+    const now = { t: 5_000_000 }, { hub, a, b } = start(now), ref = { hub };
+    run(now, ref, [a, b], () => !!a.sim && a.sim.time > 20, 60);
+    hub.close(a.conn);                                   // gone for two seconds
+    run(now, ref, [b], () => false, 2);
+    a.reconnect(hub, LK);
+    run(now, ref, [a, b], () => !!(a.results && b.results), 200);
+    expect(a.resumed).toBe(1);
+    expect(a.errors).toEqual([]);
+    expect(a.results).toEqual(b.results);
+    expect(a.results.find((r: any) => r.k === a.you).est).toBe(false);
+    expect(hub.board.top().map((r) => r.code).sort()).toEqual(['IN', 'LK']);
+    vi.useRealTimers();
+  });
+
+  it('a race carries on when the server instance is replaced mid-race', () => {
+    vi.useFakeTimers();
+    const now = { t: 9_000_000 }, { hub, a, b } = start(now), ref = { hub };
+    run(now, ref, [a, b], () => !!a.sim && a.sim.time > 25, 60);
+    const before = a.sim!.racers.map((r) => r.s);
+    const hub2 = new Hub(() => now.t);                   // brand new instance: knows nothing
+    ref.hub = hub2;
+    a.reconnect(hub2, LK); b.reconnect(hub2, IN);
+    expect(hub2.stats.races).toBe(1);                    // both landed in one rebuilt race
+    run(now, ref, [a, b], () => !!(a.results && b.results), 200);
+    expect(a.resumed + b.resumed).toBe(2);
+    expect(a.errors.concat(b.errors)).toEqual([]);
+    expect(a.results).toEqual(b.results);
+    expect(a.results).toHaveLength(8);
+    for (const k of [a.you, b.you]) expect(a.results.find((r: any) => r.k === k).est).toBe(false);
+    // bots kept their places instead of restarting from the grid
+    for (const r of a.sim!.racers) expect(r.s).toBeGreaterThan(before[r.k] - 5);
+    expect(hub2.board.top().map((r) => r.code).sort()).toEqual(['IN', 'LK']);
+    vi.useRealTimers();
+  });
+
+  it('rejects made-up races and other players\' seats', () => {
+    const now = { t: 1000 }, hub = new Hub(() => now.t), c = new FakeClient(hub, 'x');
+    hub.open(c.conn, LK); c.say({ t: 'hello', v: PROTOCOL, name: 'x' });
+    c.say({ t: 'resume', race: 'ABCDEFGH', k: 0, startAt: now.t - 999_999, roster: [], states: [], fin: [], hits: 0 });
+    c.say({ t: 'resume', race: 'nope', k: 0, startAt: now.t, roster: [], states: [], fin: [], hits: 0 });
+    expect(c.inbox.filter((m) => m.t === 'error')).toHaveLength(2);
+    expect(hub.stats.rooms).toBe(0);
+  });
+
+  it('a private lobby can be re-opened with its old code after a restart', () => {
+    const hub = new Hub(() => 0), h = new FakeClient(hub, 'Host'), g = new FakeClient(hub, 'Guest');
+    for (const c of [h, g]) { hub.open(c.conn, LK); c.say({ t: 'hello', v: PROTOCOL, name: c.name }); c.say({ t: 'create', code: 'KUHS' }); }
+    const lobby = g.inbox.filter((m) => m.t === 'lobby').pop() as any;
+    expect(lobby.code).toBe('KUHS');
+    expect(lobby.players).toHaveLength(2);
+  });
+
+  it('reports live stats', () => {
+    const hub = new Hub(() => 0), c = new FakeClient(hub, 'x');
+    hub.open(c.conn, LK);
+    expect((c.inbox[0] as any).stats).toEqual({ online: 1, racing: 0, races: 0 });
   });
 });

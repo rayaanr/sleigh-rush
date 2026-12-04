@@ -10,13 +10,17 @@ export const RACE_MAX_SECS = 200;
 /** racer state on the wire: [k, s, u, vs, vu, y, vy, psi, steer, air(0/1), wobble, boost] */
 export type WireRacer = [number, number, number, number, number, number, number, number, number, number, number, number];
 
+/** what the server is doing right now, shown on the menu */
+export interface LiveStats { online: number; racing: number; races: number }
+export const RESUME_GRACE_SECS = 15;    // how long a race waits for a dropped player to come back
 export interface RacerInfo { k: number; name: string; flag: string; human: boolean }
 export interface WireBall { id: string; s: number; u: number; y: number; vs: number; vu: number; vy: number; life: number }
 
 export type ClientMsg =
   | { t: 'hello'; v: number; name: string }
   | { t: 'quick' }
-  | { t: 'create' }
+  | { t: 'create'; code?: string }                // private race; with a code, re-opens (or joins) that lobby
+  | { t: 'resume'; race: string; k: number; startAt: number; roster: RacerInfo[]; states: WireRacer[]; fin: [number, number][]; hits: number }
   | { t: 'join'; code: string }
   | { t: 'go' }                                    // host starts a private race now
   | { t: 'leave' }
@@ -27,9 +31,12 @@ export type ClientMsg =
   | { t: 'fin'; time: number };
 
 export type ServerMsg =
-  | { t: 'welcome'; country: { code: string; name: string } }
+  | { t: 'welcome'; country: { code: string; name: string }; stats: LiveStats }
+  | { t: 'stats'; stats: LiveStats }
   | { t: 'lobby'; code: string; mode: 'quick' | 'private'; host: boolean; players: RacerInfo[]; startsIn: number | null }
-  | { t: 'start'; at: number; you: number; racers: RacerInfo[] }   // `at` in server clock ms
+  | { t: 'start'; race: string; at: number; you: number; racers: RacerInfo[] }   // `at` in server clock ms
+  | { t: 'resumed' }                               // you are back in your race after a dropped connection
+  | { t: 'back'; k: number }
   | { t: 'snap'; ts: number; r: WireRacer[] }
   | { t: 'throw'; k: number; b: WireBall }
   | { t: 'hit'; target: number; by: number; id: string }
