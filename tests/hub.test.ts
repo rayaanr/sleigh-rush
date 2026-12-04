@@ -121,9 +121,9 @@ describe('hub: quick race with 2 players + 6 bots', () => {
 
 describe('board', () => {
   it('keeps preview and production boards apart', () => {
-    expect(boardKey('production')).toBe('countries-2026');
-    expect(boardKey()).toBe('countries-2026');
-    expect(boardKey('deploy-preview')).toBe('countries-2026-deploy-preview');
+    expect(boardKey('production')).toBe('countries-2026-v2');
+    expect(boardKey()).toBe(boardKey('production'));
+    expect(boardKey('deploy-preview')).toBe('countries-2026-v2-deploy-preview');
     expect(boardKey('branch-deploy')).not.toBe(boardKey('production'));
   });
   it('sums by country, ranks, ignores junk, saves', async () => {

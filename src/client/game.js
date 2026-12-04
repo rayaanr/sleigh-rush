@@ -799,7 +799,8 @@ function updateCamera(dt) {
   }
   const r = player;
   const portrait = camera.aspect < 1;
-  const dist = portrait ? 9.5 : 7.2, hgt = portrait ? 3.9 : 3.2;
+  // high enough to see your own reindeer over the rider's hat
+  const dist = portrait ? 9.8 : 7.6, hgt = portrait ? 4.9 : 4.1;
   frame(r.s, F);
   const sp = Math.max(4, r.v);
   // direction of travel in world space (so drifts/spins don't whip the camera)
@@ -1090,7 +1091,7 @@ function loop(now) {
     frame(r.s + 3.5, F2);
     const d2 = Math.hypot(camera.position.x - (F2.p.x + F2.r.x * r.u), camera.position.z - (F2.p.z + F2.r.z * r.u));
     // anything between the camera and your own sleigh would fill the screen: hide it
-    const lim = camera.aspect < 1 ? 7 : 5.2;
+    const lim = camera.aspect < 1 ? 8.6 : 6.6;
     r.mesh.visible = d1 > lim && d2 > lim;
   }
   // debug free camera in course coordinates: __cam = {s,u,h, ls,lu,lh, fov}

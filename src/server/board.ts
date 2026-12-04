@@ -9,7 +9,8 @@ export const PLACE_POINTS = [100, 80, 65, 50, 40, 30, 20, 10];
 export const pointsFor = (place: number, hits: number) => (PLACE_POINTS[place - 1] ?? 0) + Math.min(25, hits * 5);
 
 /** previews and branch deploys get their own board, so test races never touch the real one */
-export const boardKey = (context?: string) => 'countries-2026' + (context && context !== 'production' ? '-' + context.replace(/[^a-z0-9-]/gi, '') : '');
+// v2: the first board was retired because a test race on a preview deploy had written to it
+export const boardKey = (context?: string) => 'countries-2026-v2' + (context && context !== 'production' ? '-' + context.replace(/[^a-z0-9-]/gi, '') : '');
 
 interface Backend { load(): Promise<CountryRow[] | null>; save(rows: CountryRow[]): Promise<void>; kind: string }
 
