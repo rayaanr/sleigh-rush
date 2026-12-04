@@ -10,7 +10,7 @@ export const config: Config = {
   scale: { max: 1 },   // races live in this instance's memory
 };
 
-const hub = new Hub();
+const hub = new Hub(undefined, new Board('lazy'));
 setInterval(() => hub.tick(), 1000 / 60);
 
 onShutdown(async () => {
@@ -20,6 +20,7 @@ onShutdown(async () => {
 });
 
 export default async (req: Request) => {
+  hub.board.open(getContext().deploy?.context ?? 'production');
   const url = new URL(req.url);
   if (url.pathname === '/ws' && req.headers.get('upgrade') === 'websocket') {
     const ctx = getContext(), geo = ctx.geo, ip = ctx.ip ?? '';
@@ -30,7 +31,7 @@ export default async (req: Request) => {
     socket.addEventListener('close', () => hub.close(socket));
     return response;
   }
-  if (url.pathname === '/api/health') return Response.json({ ok: true, ...hub.stats, store: hub.board.kind, board: Board.key });
+  if (url.pathname === '/api/health') return Response.json({ ok: true, ...hub.stats, store: hub.board.kind, board: hub.board.key, context: getContext().deploy?.context });
   if (url.pathname === '/api/leaderboard') {
     await hub.board.ready;
     const code = getContext().geo.country?.code ?? '';

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { Hub, wireRacer, wireBall } from '../src/server/hub.ts';
 import { RaceSim, makeRacer } from '../src/shared/sim.ts';
 import { PROTOCOL, type ServerMsg } from '../src/shared/protocol.ts';
-import { Board, pointsFor } from '../src/server/board.ts';
+import { Board, pointsFor, boardKey } from '../src/server/board.ts';
 
 /** a headless player: its own sim, own sleigh on autopilot, everyone else from the server */
 class FakeClient {
@@ -120,6 +120,12 @@ describe('hub: quick race with 2 players + 6 bots', () => {
 });
 
 describe('board', () => {
+  it('keeps preview and production boards apart', () => {
+    expect(boardKey('production')).toBe('countries-2026');
+    expect(boardKey()).toBe('countries-2026');
+    expect(boardKey('deploy-preview')).toBe('countries-2026-deploy-preview');
+    expect(boardKey('branch-deploy')).not.toBe(boardKey('production'));
+  });
   it('sums by country, ranks, ignores junk, saves', async () => {
     const saved: any[] = [];
     const b = new Board({ kind: 'test', load: async () => [{ code: 'US', name: 'United States', points: 50, races: 1, wins: 0 }], save: async (r) => { saved.push(r); } });

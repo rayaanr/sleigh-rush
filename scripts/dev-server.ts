@@ -5,7 +5,6 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { Hub } from '../src/server/hub.ts';
-import { Board } from '../src/server/board.ts';
 import { leaderboard } from '../src/server/api.ts';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -20,7 +19,7 @@ setInterval(() => hub.tick(), 1000 / 60);
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://x');
-  if (url.pathname === '/api/health') { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, ...hub.stats, store: hub.board.kind, board: Board.key })); return; }
+  if (url.pathname === '/api/health') { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, ...hub.stats, store: hub.board.kind, board: hub.board.key })); return; }
   if (url.pathname === '/api/leaderboard') {
     await hub.board.ready;
     res.setHeader('content-type', 'application/json');

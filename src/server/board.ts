@@ -8,19 +8,18 @@ export interface CountryRow { code: string; name: string; points: number; races:
 export const PLACE_POINTS = [100, 80, 65, 50, 40, 30, 20, 10];
 export const pointsFor = (place: number, hits: number) => (PLACE_POINTS[place - 1] ?? 0) + Math.min(25, hits * 5);
 
-// previews and branch deploys get their own board so test races never touch the real one
-const CTX = process.env.CONTEXT || process.env.NETLIFY_CONTEXT || '';
-const KEY = 'countries-2026' + (CTX && CTX !== 'production' ? '-' + CTX : '');
+/** previews and branch deploys get their own board, so test races never touch the real one */
+export const boardKey = (context?: string) => 'countries-2026' + (context && context !== 'production' ? '-' + context.replace(/[^a-z0-9-]/gi, '') : '');
 
 interface Backend { load(): Promise<CountryRow[] | null>; save(rows: CountryRow[]): Promise<void>; kind: string }
 
-function blobsBackend(): Backend | null {
+function blobsBackend(key: string): Backend | null {
   try {
     const store = getStore({ name: 'leaderboard', consistency: 'strong' });
     return {
       kind: 'blobs',
-      load: async () => ((await store.get(KEY, { type: 'json' })) as CountryRow[] | null),
-      save: async (rows) => { await store.setJSON(KEY, rows); },
+      load: async () => ((await store.get(key, { type: 'json' })) as CountryRow[] | null),
+      save: async (rows) => { await store.setJSON(key, rows); },
     };
   } catch {
     return null;   // not running on Netlify (local dev): keep it in memory
@@ -29,16 +28,33 @@ function blobsBackend(): Backend | null {
 const memoryBackend = (): Backend => ({ kind: 'memory', load: async () => null, save: async () => {} });
 
 export class Board {
-  static key = KEY;
+  key = boardKey();
   private rows = new Map<string, CountryRow>();
-  private backend: Backend;
+  private backend: Backend = memoryBackend();
+  private opened = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
-  ready: Promise<void>;
+  ready: Promise<void> = Promise.resolve();
 
-  constructor(backend?: Backend) {
-    this.backend = backend ?? blobsBackend() ?? memoryBackend();
+  /**
+   * Pass 'lazy' on Netlify: which deploy we are (production or a preview) is only known once a
+   * request arrives, so the store is opened then, with open().
+   */
+  constructor(backend?: Backend | 'lazy') {
+    if (backend === 'lazy') return;
+    this.opened = true;
+    this.backend = backend ?? blobsBackend(this.key) ?? memoryBackend();
+    this.load();
+  }
+  open(context: string) {
+    if (this.opened) return;
+    this.opened = true;
+    this.key = boardKey(context);
+    this.backend = blobsBackend(this.key) ?? memoryBackend();
+    this.load();
+  }
+  private load() {
     this.ready = this.backend.load()
-      .then((rows) => { for (const r of rows ?? []) if (r && typeof r.code === 'string') this.rows.set(r.code, { ...r }); })
+      .then((rows) => { for (const r of rows ?? []) if (r && typeof r.code === 'string' && !this.rows.has(r.code)) this.rows.set(r.code, { ...r }); })
       .catch((e) => { console.error('leaderboard load failed, starting empty', e); });
   }
 
