@@ -461,6 +461,7 @@ const throwBall = (r) => !!sim.throwBall(r);
 // ---------------------------------------------------------------- HUD
 const $ = (id) => document.getElementById(id);
 const hud = $('hud'), menu = $('menu'), results = $('results'), cdEl = $('countdown');
+const draftEl = $('draft'), draftBar = $('draftBar'), rushEl = $('rush');
 const posEl = $('pos'), timeEl = $('time'), feedEl = $('feed'), ammoEl = $('ammo'), toastEl = $('toast');
 const mapCv = $('minimap'), mctx = mapCv.getContext('2d');
 let mapProj;
@@ -524,6 +525,11 @@ function updateHud() {
   $('spd').innerHTML = `${Math.round(player.v * 3.6)}<small>km/h</small>`;
   $('spd').classList.toggle('drift', player.slip > 3);
   ammoEl.innerHTML = [0, 1, 2].map((i) => `<i class="${i < player.ammo ? 'on' : ''}"></i>`).join('');
+  // slipstream: a pill that fills as the tow builds, and speed streaks at the screen edges
+  const tow = state === 'race' && !player.finished ? player.draft || 0 : 0;
+  draftEl.classList.toggle('on', tow > 0.25);
+  draftBar.style.width = Math.round(tow * 100) + '%';
+  rushEl.style.opacity = state === 'race' && !player.finished ? Math.max(tow * 0.55, player.boost > 0 ? 0.7 : 0).toFixed(2) : '0';
   drawMap();
   $('dist').textContent = Math.max(0, Math.round(FINISH_S - player.s)) + ' m to finish';
 }
@@ -679,7 +685,8 @@ function handleEvent(e) {
         burst(at(e.r.s, e.r.u, e.r.y + 0.2), 26, 4);
         if (e.r.player) { shake = Math.max(shake, clamp(-e.impact * 0.04, 0.15, 0.6)); if (e.loss > 0.08) toast('Hard landing', '#ffffff'); }
       }
-      if (e.r.player && e.airT > 0.7) toast(`Air ${e.airT.toFixed(1)}s`, '#ffffff');
+      if (e.r.player && e.boost > 0) { toast(`Air ${e.airT.toFixed(1)}s · boost!`, '#ffffff'); sfx.boost(); buzz(20); }
+      else if (e.r.player && e.airT > 0.7) toast(`Air ${e.airT.toFixed(1)}s`, '#ffffff');
       break;
     case 'snowman':
       e.o.mesh.visible = false;
@@ -817,7 +824,7 @@ function updateCamera(dt) {
   camera.position.copy(camPos);
   if (shake > 0) { camera.position.add(new V(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(shake * 0.18)); shake = Math.max(0, shake - dt * 1.2); }
   camera.lookAt(camLook);
-  const fovT = 62 + clamp(r.v / 60, 0, 1) * 16 + (r.boost > 0 ? 8 : 0);
+  const fovT = 62 + clamp(r.v / 60, 0, 1) * 16 + (r.boost > 0 ? 8 : 0) + (r.draft || 0) * 4;
   camera.fov = lerp(camera.fov, fovT, 1 - Math.exp(-dt * 4));
   camera.updateProjectionMatrix();
 }

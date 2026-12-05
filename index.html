@@ -170,6 +170,18 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
 @media (max-width:700px){#pos{left:14px;top:16px;padding:6px 12px}#pos b{font-size:26px}#mapBox{left:16px;top:76px}#minimap{width:96px;height:148px}#dist{font-size:12px}#feed{right:12px;top:100px}.feedItem{font-size:12px}.feedItem:nth-child(n+3){display:none}}
 @media (max-height:500px){#pos b{font-size:24px}#mapBox{top:70px}#minimap{width:68px;height:104px}#dist{font-size:10px}.feedItem:nth-child(n+3){display:none}#left,#right{bottom:22px}#brake{bottom:22px;right:146px}.touch #ammo{bottom:150px}#menu{padding:20px 22px;grid-template-columns:minmax(0,1fr) minmax(0,290px);align-items:end}#menu h1{font-size:54px}#menu p.lead{margin:8px 0 14px;font-size:15px}.howto{padding:14px 16px}.howto ul{gap:5px;font-size:14px}}
 
+
+/* slipstream pill and speed streaks */
+#draft{position:absolute;left:50%;bottom:26px;transform:translate(-50%,8px);display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.92);color:var(--ink);padding:7px 13px;border-radius:999px;font-size:14px;font-weight:600;opacity:0;transition:opacity .18s,transform .18s;pointer-events:none}
+#draft.on{opacity:1;transform:translate(-50%,0)}
+#draft i{width:64px;height:7px;border-radius:4px;background:#dbe4f0;overflow:hidden;display:block}#draft b{display:block;height:100%;width:0;background:#2b7bff;border-radius:4px}
+.touch #draft{bottom:auto;top:62px}
+body.done #draft{opacity:0}
+#rush{position:fixed;inset:-8%;pointer-events:none;opacity:0;transition:opacity .25s;background:repeating-conic-gradient(from 0deg at 50% 47%,rgba(255,255,255,0) 0 2.1deg,rgba(255,255,255,.55) 2.1deg 2.45deg,rgba(255,255,255,0) 2.45deg 5.3deg,rgba(255,255,255,.3) 5.3deg 5.5deg,rgba(255,255,255,0) 5.5deg 9deg);-webkit-mask-image:radial-gradient(ellipse at 50% 47%,transparent 42%,#000 92%);mask-image:radial-gradient(ellipse at 50% 47%,transparent 42%,#000 92%);animation:rush .16s steps(3) infinite}
+@keyframes rush{to{transform:rotate(4deg)}}
+@media (prefers-reduced-motion:reduce){#rush{display:none}}
+body:not(.inrace) #rush,body.done #rush{opacity:0!important}
+
 /* phones held sideways: everything fits one screen, nothing important below the fold */
 @media (max-height:500px) and (orientation:landscape){
   body #menu{grid-template-columns:minmax(0,1fr) minmax(0,300px);align-items:center;align-content:center;padding:12px max(18px,env(safe-area-inset-left)) 12px;gap:18px;overflow-y:auto}
@@ -233,6 +245,7 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
       <li class="tapnote">Hold the arrows to steer</li>
       <li class="tapnote">Tap Throw to fling a snowball</li>
       <li>Blue rings refill snowballs, gifts boost you</li>
+      <li>Tuck in behind a sleigh for a slipstream. Land jumps straight for a boost.</li>
       <li class="keyonly"><span class="k">M</span> Sound on or off</li>
     </ul>
   </div>
@@ -249,6 +262,7 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
   </div>
 </div>
 
+<div id="rush"></div>
 <div id="hud" class="hide">
   <div id="pos"></div>
   <div id="mapBox"><canvas id="minimap" width="150" height="230"></canvas><div id="dist"></div></div>
@@ -261,6 +275,7 @@ kbd{font:600 12px Fredoka,sans-serif;background:rgba(0,0,0,.18);padding:3px 7px;
   <button id="throw" class="ctl" type="button">Throw</button>
   <button id="brake" class="ctl" type="button" aria-label="Brake">Brake</button>
   <div id="spd"></div>
+  <div id="draft"><span>Slipstream</span><i><b id="draftBar"></b></i></div>
 </div>
 <div id="countdown" class="xmas"></div>
 <button id="mute" type="button" aria-label="Turn sound off"><svg class="on" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg><svg class="no" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l5 6M22 9l-5 6"/></svg></button>

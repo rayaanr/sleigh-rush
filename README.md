@@ -21,6 +21,8 @@ Built for [Netlify Unwrapped](https://www.netlify.com/unwrapped/) 2026, week 1 (
 
 Blue rings on the snow refill your snowballs. Gifts give a speed boost. Rocks stop you; snowmen only slow you down.
 
+Two ways to catch up: tuck in behind another sleigh and its **slipstream** pulls you along, and land a jump straight for a **boost** that grows with your air time.
+
 Finishing an online race earns points for your country: 100, 80, 65, 50, 40, 30, 20 or 10 by place, plus 5 per snowball hit (up to 25). Your country comes from your connection, so there is no location prompt.
 
 ## How it uses Netlify

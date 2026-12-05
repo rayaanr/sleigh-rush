@@ -21,6 +21,7 @@ export interface Racer {
   finished: boolean; finishTime: number; stopped: boolean;
   inSteer: number; inBrake: boolean;   // latest input (control === 'input')
   nWall: number; nRock: number;
+  draft: number;          // 0..1: how much of a tow this sleigh is getting from the one ahead
 }
 export interface Ball { id: string; s: number; u: number; y: number; vs: number; vu: number; vy: number; life: number; owner: Racer }
 
@@ -29,7 +30,7 @@ export type SimEvent =
   | { t: 'hit'; by: Racer; target: Racer; ball: Ball }
   | { t: 'ballGone'; ball: Ball; hit: boolean }
   | { t: 'wall'; r: Racer; imp: number }
-  | { t: 'land'; r: Racer; impact: number; loss: number; airT: number }
+  | { t: 'land'; r: Racer; impact: number; loss: number; airT: number; boost: number }
   | { t: 'snowman' | 'rock'; r: Racer; o: Obstacle }
   | { t: 'pickup'; r: Racer; p: Pickup }
   | { t: 'bump'; a: Racer; b: Racer; rel: number }
@@ -44,6 +45,11 @@ export const GRID: [number, number][] = [[-7.5, 0], [-2.5, 0], [2.5, 0], [7.5, 0
 /** grid slot -> starting box (the local player starts second row middle in solo) */
 const GRID_ORDER = [5, 0, 1, 2, 3, 4, 6, 7];
 export const START_DELAY = 3.2;
+// Slipstream: tuck in behind another sleigh and it punches the hole in the air for you.
+const DRAFT_NEAR = 3.5, DRAFT_FAR = 24;      // metres behind the sleigh ahead
+const DRAFT_DRAG = 0.6, DRAFT_PULL = 2.4;    // share of air drag removed, and extra pull (m/s²)
+// Jumps: a clean landing turns air time into a burst of speed.
+const AIR_MIN = 0.45, AIR_BOOST_PER_SEC = 0.75, AIR_BOOST_MAX = 1.1;
 
 export function maxCornerSpeed(kap: number) {
   const lat = (GRIP_ROAD * 0.5 + Math.min(0.27, Math.abs(kap) * 20)) * G * 0.88;
@@ -70,7 +76,7 @@ export function resetRacer(r: Racer) {
   r.targetU = r.u;
   r.finished = false; r.finishTime = 0; r.stopped = false;
   r.hitCd = 0; r.hits = 0; r.nWall = 0; r.nRock = 0;
-  r.inSteer = 0; r.inBrake = false;
+  r.inSteer = 0; r.inBrake = false; r.draft = 0;
 }
 
 export class RaceSim {
@@ -173,7 +179,9 @@ export class RaceSim {
       for (const o of this.racers) {
         if (o === r) continue;
         const ds = o.s - r.s;
-        if (ds > 1 && ds < 18 && Math.abs(o.u - cand) < 2 && o.v < r.v + 1.5) cost += 2.5;
+        const lat = Math.abs(o.u - cand);
+        if (ds > 1 && ds < 9 && lat < 2 && o.v < r.v + 1.5) cost += 2.5;        // about to run into them: pull out
+        else if (ds >= 9 && ds < DRAFT_FAR && lat < 1.2 && !o.finished) cost -= 1.1;   // sit in their slipstream
       }
       if (r.pickU !== undefined && Math.abs(cand - r.pickU) < 1) cost -= 1.5;
       if (cost < bestCost) { bestCost = cost; best = cand; }
@@ -210,6 +218,21 @@ export class RaceSim {
     }
   }
 
+  /** how strong a tow r is getting right now (0..1), from the best-placed sleigh ahead */
+  private tow(r: Racer) {
+    if (r.air || r.finished || r.v < 14) return 0;
+    let best = 0;
+    for (const o of this.racers) {
+      if (o === r || o.v < 12) continue;
+      const ds = o.s - r.s;
+      if (ds < DRAFT_NEAR || ds > DRAFT_FAR) continue;
+      const width = 1.3 + ds * 0.05, lat = Math.abs(o.u - r.u);     // the wake widens behind the sleigh
+      if (lat >= width) continue;
+      best = Math.max(best, (1 - (ds - DRAFT_NEAR) / (DRAFT_FAR - DRAFT_NEAR)) * (1 - lat / width));
+    }
+    return Math.min(1, best * 1.6);
+  }
+
   physics(r: Racer, dt: number) {
     const racing = this.phase === 'race';
     const active = racing || r.finished || this.phase === 'after';
@@ -242,7 +265,8 @@ export class RaceSim {
       const hU = (groundH(r.s, r.u + 0.4) - groundH(r.s, r.u - 0.4)) / 0.8;   // slope across
       as -= G * hS; au -= G * hU;
     }
-    const k = DRAG * r.dragMul * (r.band || 1);
+    r.draft = lerp(r.draft, racing ? this.tow(r) : 0, 1 - Math.exp(-dt * (r.draft > 0 ? 2.5 : 4)));
+    const k = DRAG * r.dragMul * (r.band || 1) * (1 - DRAFT_DRAG * r.draft);
     as -= k * sp * r.vs; au -= k * sp * r.vu;
     const kap = curvAt(r.s);
     as += kap * r.vs * r.vu;           // track frame rotating under us
@@ -250,6 +274,7 @@ export class RaceSim {
     let thrust = 0;
     if (racing && !r.finished && sp < 34) thrust += 9 * (1 - sp / 34);   // push & tuck
     if (r.boost > 0) thrust += 13;
+    if (racing && !r.finished) thrust += DRAFT_PULL * r.draft;
     if (!r.air) { as += thrust * c; au += thrust * sn; }
     r.vs += as * dt; r.vu += au * dt;
 
@@ -273,7 +298,7 @@ export class RaceSim {
       if (vt < 3 && !r.stopped && vv < 4) { r.stopped = true; this.emit({ t: 'stopped', r }); }
     }
     // ---- top speed cap (keeps pack shunts from launching anyone)
-    { const vv = Math.hypot(r.vs, r.vu), cap = r.boost > 0 ? 60 : 53; if (vv > cap) { r.vs *= cap / vv; r.vu *= cap / vv; } }
+    { const vv = Math.hypot(r.vs, r.vu), cap = r.boost > 0 ? 60 : 53 + 4 * r.draft; if (vv > cap) { r.vs *= cap / vv; r.vu *= cap / vv; } }
     r.s += r.vs * dt;
     r.u += r.vu * dt;
     r.v = Math.hypot(r.vs, r.vu);
@@ -307,7 +332,13 @@ export class RaceSim {
           loss = clamp((-impact - 9) * 0.015, 0, 0.1);
           r.vs *= 1 - loss; r.vu *= 1 - loss;
         }
-        this.emit({ t: 'land', r, impact, loss, airT: r.airT });
+        // a clean landing (straight, not sliding, not a belly-flop) pays the air time back as speed
+        let boost = 0;
+        if (racing && !r.finished && loss === 0 && r.airT >= AIR_MIN && Math.abs(r.psi) < 0.16 && Math.abs(r.vu) < 4) {
+          boost = Math.min(AIR_BOOST_MAX, r.airT * AIR_BOOST_PER_SEC);
+          r.boost = Math.max(r.boost, boost);
+        }
+        this.emit({ t: 'land', r, impact, loss, airT: r.airT, boost });
         r.airT = 0;
       }
     } else {
