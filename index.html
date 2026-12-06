@@ -191,11 +191,12 @@ body:not(.inrace) #rush,body.done #rush{opacity:0!important}
 #liveList{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:3px;color:var(--muted)}
 #liveList li{display:flex;gap:7px;align-items:center}#liveList .cn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}#liveList .pt{font-size:12px;white-space:nowrap}
 #liveList:empty{display:none}
-#hint{position:absolute;left:50%;top:42%;transform:translate(-50%,6px);max-width:min(86vw,460px);text-align:center;background:rgba(16,26,46,.86);color:#fff;font-size:17px;font-weight:600;line-height:1.3;padding:11px 18px;border-radius:14px;opacity:0;transition:opacity .25s,transform .25s;pointer-events:none}
+#hint{position:absolute;left:50%;top:15%;transform:translate(-50%,6px);max-width:min(86vw,460px);text-align:center;background:rgba(16,26,46,.86);color:#fff;font-size:17px;font-weight:600;line-height:1.3;padding:11px 18px;border-radius:14px;opacity:0;transition:opacity .25s,transform .25s;pointer-events:none}
 #hint.on{opacity:1;transform:translate(-50%,0)}#hint kbd{display:inline-block;background:#fff;color:var(--ink);border-radius:6px;padding:1px 7px;margin:0 2px;font:600 14px Fredoka,sans-serif}
 body.done #hint{opacity:0}
 #throw.lock{box-shadow:0 0 0 4px #fff,0 0 0 9px rgba(255,255,255,.35)}
-@media (max-height:500px){#hint{top:30%;font-size:15px;padding:8px 14px}}
+.touch #hint{top:108px}
+@media (max-height:500px){#hint,.touch #hint{top:64px;font-size:15px;padding:8px 14px}}
 @media (max-height:500px) and (orientation:landscape){.live{margin-top:6px;padding-top:6px}#liveList li:nth-child(n+2){display:none}}
 
 /* phones held sideways: everything fits one screen, nothing important below the fold */
