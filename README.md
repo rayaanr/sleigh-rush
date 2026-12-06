@@ -23,7 +23,7 @@ Blue rings on the snow refill your snowballs. Gifts give a speed boost. Rocks st
 
 Two ways to catch up: tuck in behind another sleigh and its **slipstream** pulls you along, and land a jump straight for a **boost** that grows with your air time.
 
-Finishing an online race earns points for your country: 100, 80, 65, 50, 40, 30, 20 or 10 by place, plus 5 per snowball hit (up to 25). Your country comes from your connection, so there is no location prompt.
+Finishing an online race earns points for your country: 100, 80, 65, 50, 40, 30, 20 or 10 by place, plus 5 per snowball hit (up to 25), plus up to 20 style points (2 per jump, 1 per two seconds in a slipstream). Your country comes from your connection, so there is no location prompt.
 
 ## How it uses Netlify
 
@@ -35,6 +35,7 @@ Live multiplayer needs one process that stays running and holds every player's c
 |---|---|
 | `upgradeWebSocket()` | One WebSocket per player carries lobby updates, 20 position snapshots a second, snowball throws and hits, finishes and results. |
 | Long-running process | Lobbies, matchmaking and running races live in memory. The server also drives the bots, using the same physics code as the browser. |
+| Server-pushed live feed | The menu shows how many people are racing right now and the latest finishes, pushed over the same socket every few seconds. |
 | `getContext().geo` | Detects each player's country for the lobby flags and the leaderboard. |
 | `onShutdown()` + `getWebSockets()` | Before an instance stops, the leaderboard is saved and every socket is closed with code 1012, so browsers reconnect straight away. |
 | `config` | The server only handles `/ws` and `/api/*`; pages and assets stay on the CDN. One instance (`scale.max: 1`) in `fra`, because races are held in memory. |
@@ -63,6 +64,7 @@ tests/                    Unit tests (Vitest) and browser test scripts (Playwrig
 - **One course for everyone.** Rocks, snowmen and pickups are placed from a fixed seed, so the server and every browser build the same mountain.
 - **All models are code.** Sleighs, riders, reindeer, trees, cabins and the mountain range are generated when the page loads. Distant trees are flat cards showing a picture of the detailed tree, rendered once at startup. `/gallery.html` shows each model on its own.
 - **Phones.** Graphics quality steps down automatically if the frame rate drops.
+- **Scoring is done by the server.** It counts each player's jumps and time in a slipstream from the positions they stream, so style points do not rely on a browser's own claim.
 
 ### Limits and safeguards
 

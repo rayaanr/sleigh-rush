@@ -11,7 +11,9 @@ export const RACE_MAX_SECS = 200;
 export type WireRacer = [number, number, number, number, number, number, number, number, number, number, number, number];
 
 /** what the server is doing right now, shown on the menu */
-export interface LiveStats { online: number; racing: number; races: number }
+/** one line of the menu's live feed: someone just finished an online race */
+export interface Activity { name: string; flag: string; place: number; pts: number; at: number }
+export interface LiveStats { online: number; racing: number; races: number; recent: Activity[] }
 export const RESUME_GRACE_SECS = 15;    // how long a race waits for a dropped player to come back
 export interface RacerInfo { k: number; name: string; flag: string; human: boolean }
 export interface WireBall { id: string; s: number; u: number; y: number; vs: number; vu: number; vy: number; life: number }
@@ -42,9 +44,12 @@ export type ServerMsg =
   | { t: 'hit'; target: number; by: number; id: string }
   | { t: 'fin'; k: number; time: number }
   | { t: 'left'; k: number }
-  | { t: 'results'; list: { k: number; time: number; est: boolean }[]; awards: { k: number; pts: number }[] }
+  | { t: 'results'; list: { k: number; time: number; est: boolean }[]; awards: Award[] }
   | { t: 'pong'; c: number; s: number }
   | { t: 'error'; msg: string };
+
+/** what a finisher earned, broken down for the results screen */
+export interface Award { k: number; pts: number; place: number; hits: number; style: number }
 
 export function cleanName(raw: unknown): string {
   const s = String(raw ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 14);

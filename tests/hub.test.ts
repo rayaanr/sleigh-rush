@@ -32,7 +32,7 @@ class FakeClient {
       } else if (m.t === 'snap' && this.sim) {
         for (const w of m.r) if (w[0] !== this.you) Object.assign(this.sim.racers[w[0]], { s: w[1], u: w[2], vs: w[3], vu: w[4], y: w[5], vy: w[6], psi: w[7], air: w[9] > 0 });
       } else if (m.t === 'throw' && this.sim) this.sim.addBall(m.b, this.sim.racers[m.k]);
-      else if (m.t === 'results') this.results = m.list;
+      else if (m.t === 'results') { this.results = m.list; (this as any).lastResults = m; }
       else if (m.t === 'resumed') this.resumed++;
       else if (m.t === 'error') this.errors.push(m.msg);
     }
@@ -83,8 +83,14 @@ describe('hub: quick race with 2 players + 6 bots', () => {
     // both humans finished, so both scored, and their countries got the points
     const board = hub.board.top();
     expect(board.map((r) => r.code).sort()).toEqual(['IN', 'LK']);
+    // results carry the breakdown, style is capped, and the finish shows up in the live feed
+    const res = (a as any).lastResults as { awards: any[] };
+    expect(res.awards).toHaveLength(2);
+    for (const w of res.awards) { expect(w.style).toBeGreaterThanOrEqual(0); expect(w.style).toBeLessThanOrEqual(20); expect(w.pts).toBe(pointsFor(w.place, w.hits, w.style)); }
+    expect(res.awards.some((w) => w.style > 0)).toBe(true);
+    expect(hub.live.recent.map((x) => x.name).sort()).toEqual(['Devscript', 'Rayaan']);
     const placeA = a.results.findIndex((r: any) => r.k === a.you) + 1;
-    expect(hub.board.top().find((r) => r.code === 'LK')!.points).toBeGreaterThanOrEqual(pointsFor(placeA, 0));
+    expect(hub.board.top().find((r) => r.code === 'LK')!.points).toBeGreaterThanOrEqual(pointsFor(placeA, 0, 0));
     console.log('race secs', (steps / 60 - 12).toFixed(1), 'results', a.results.map((r: any) => `${r.k}:${r.time.toFixed(1)}${r.est ? '~' : ''}`).join(' '), 'hits taken', a.hitsTaken, b.hitsTaken);
     vi.useRealTimers();
   });
@@ -209,6 +215,6 @@ describe('dropped connections and server restarts', () => {
   it('reports live stats', () => {
     const hub = new Hub(() => 0), c = new FakeClient(hub, 'x');
     hub.open(c.conn, LK);
-    expect((c.inbox[0] as any).stats).toEqual({ online: 1, racing: 0, races: 0 });
+    expect((c.inbox[0] as any).stats).toEqual({ online: 1, racing: 0, races: 0, recent: [] });
   });
 });

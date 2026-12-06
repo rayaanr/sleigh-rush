@@ -14,6 +14,7 @@ const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javas
 
 const hub = new Hub();
 // SEED_BOARD=1 fills the leaderboard with sample countries for screenshots
+if (process.env.SEED_BOARD) for (const [name, flag, place, pts, minsAgo] of [['Jonas', 'DE', 2, 96, 11], ['Priya', 'IN', 3, 75, 4], ['Kasun', 'LK', 1, 112, 0.2]] as const) hub.note({ name, flag, place, pts, at: Date.now() - minsAgo * 60000 });
 if (process.env.SEED_BOARD) for (const [c, n, p] of [['LK', 'Sri Lanka', 2480], ['IN', 'India', 2210], ['US', 'United States', 1630], ['DE', 'Germany', 940], ['JP', 'Japan', 720], ['BR', 'Brazil', 410], ['GB', 'United Kingdom', 380]] as const) hub.board.add(c, n, p, true);
 setInterval(() => hub.tick(), 1000 / 60);
 

@@ -7,7 +7,7 @@ import { makeSpruceHQ, spruceMaterials } from '../models/trees.js';
 import { LOOKS, animateRiderHQ, triggerThrow } from '../models/rider.js';
 import { animateReindeer } from '../models/reindeer.js';
 import * as TR from '../shared/track.ts';
-import { RaceSim, makeRacer } from '../shared/sim.ts';
+import { RaceSim, makeRacer, stylePoints } from '../shared/sim.ts';
 import { Net } from './net.ts';
 import { cleanName, SNAP_HZ } from '../shared/protocol.ts';
 import { wireRacer, wireBall } from '../shared/wire.ts';
@@ -580,6 +580,7 @@ if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch'
 let state = 'menu';
 let countdown = 0, menuAngle = 0, endTimer = 0, waitingShown = false;
 function startCountdown() {
+  startTutorial();
   waitingShown = false;
   initAudio();
   resetRace();
@@ -592,6 +593,7 @@ function startCountdown() {
 }
 
 function finishRacer(r) {
+  if (r.player) endTutorial();
   if (r.player) buzz([40, 60, 40]);
   if (online && r.player) net.send({ t: 'fin', time: r.finishTime });
   if (r.player) {
@@ -621,8 +623,9 @@ function showResults() {
   $('rkLbl').textContent = place === 1 ? 'You won the race' : place <= 3 ? 'Podium finish' : place <= 6 ? 'Good race' : 'Keep practising';
   $('results').dataset.place = place <= 3 ? 'top' : 'rest';
   $('stTime').textContent = fmt(player.finishTime);
-  $('stHits').textContent = player.hits || 0;
   const award = onlineAwards ? onlineAwards.find((a) => a.k === player.k) : null;
+  $('stHits').textContent = award ? award.hits : player.hits || 0;
+  $('stStyle').textContent = '+' + (award ? award.style : stylePoints(player));
   const target = award ? award.pts : 0;
   $('stPtsLbl').textContent = !wasOnline ? 'Practice: no points' : award && net.country.name ? 'Points for ' + net.country.name : 'Points';
   let shown = 0;
@@ -648,6 +651,67 @@ function at(s, u, y) { frame(s, F2); return F2.p.clone().addScaledVector(F2.r, u
 
 // short buzz on phones that support it (Android; iOS ignores it)
 const buzz = (p) => { try { if (navigator.vibrate) navigator.vibrate(p); } catch (err) { /* not allowed yet */ } };
+
+// ---- throw lock: a ring on the sleigh you would hit if you threw right now
+const lockSprite = (() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const x = cv.getContext('2d');
+  x.strokeStyle = '#fff'; x.lineWidth = 7; x.beginPath(); x.arc(64, 64, 46, 0, Math.PI * 2); x.stroke();
+  x.strokeStyle = '#e2343f'; x.lineWidth = 4; x.beginPath(); x.arc(64, 64, 46, 0, Math.PI * 2); x.stroke();
+  x.fillStyle = '#e2343f'; for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) x.fillRect(64 + dx * 46 - (dy ? 3 : 10), 64 + dy * 46 - (dx ? 3 : 10), dy ? 6 : 20, dx ? 6 : 20);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: false, transparent: true, fog: false }));
+  sp.renderOrder = 20; sp.visible = false; scene.add(sp);
+  return sp;
+})();
+let lockOn = null;
+function updateLock(dt) {
+  lockOn = null;
+  if (state === 'race' && !player.finished && player.ammo > 0 && player.stun <= 0) {
+    let best = 1e9;
+    for (const o of racers) {
+      if (o === player || o.finished) continue;
+      const ds = o.s - player.s;
+      if (ds > 6 && ds < 34 && ds < best && Math.abs(o.u - (player.u + Math.sin(player.psi) * ds)) < 1.6) { best = ds; lockOn = o; }
+    }
+  }
+  lockSprite.visible = !!lockOn;
+  $('throw').classList.toggle('lock', !!lockOn);
+  if (lockOn) {
+    lockSprite.position.copy(lockOn.mesh.position); lockSprite.position.y += 1.1;
+    const sc = 3.4 + Math.sin(performance.now() * 0.012) * 0.25;
+    lockSprite.scale.set(sc, sc, 1);
+  }
+}
+
+// ---- first-race hints: one short prompt at a time, each shown once, at the moment it is useful
+const hintEl = $('hint'), isTouch = () => document.body.classList.contains('touch');
+let tutOn = false, hintT = 0, hintGap = 0, hintUntil = null;
+const told = {};
+function hint(key, html, secs, until) {
+  if (told[key] || hintT > 0 || hintGap > 0) return false;
+  told[key] = true; hintEl.innerHTML = html; hintEl.classList.add('on'); hintT = secs; hintUntil = until || null;
+  return true;
+}
+function startTutorial() {
+  let seen = 0; try { seen = Number(localStorage.getItem('sr-tut') || 0); } catch (e) { /* private mode */ }
+  tutOn = seen < 1; hintT = 0; hintGap = 0; hintEl.classList.remove('on');
+  for (const k of Object.keys(told)) delete told[k];
+}
+function endTutorial() { if (tutOn) { try { localStorage.setItem('sr-tut', '1'); } catch (e) { /* ignore */ } } tutOn = false; hintEl.classList.remove('on'); }
+function updateTutorial(dt) {
+  if (!tutOn || state !== 'race' || player.finished) { hintEl.classList.remove('on'); return; }
+  if (hintT > 0) { hintT -= dt; if (hintT <= 0 || (hintUntil && hintUntil())) { hintT = 0; hintGap = 1.6; hintEl.classList.remove('on'); } return; }
+  if (hintGap > 0) { hintGap -= dt; return; }
+  const touch = isTouch(), t = sim.time, p = player;
+  if (t > 0.8 && hint('steer', touch ? 'Steer with the <kbd>‹</kbd> <kbd>›</kbd> buttons' : 'Steer with <kbd>←</kbd> <kbd>→</kbd>', 6, () => Math.abs(p.inSteer) > 0.5 && sim.time > 2.5)) return;
+  if (!told.steer) return;
+  if (lockOn && hint('throw', touch ? 'Lined up! Tap <kbd>Throw</kbd>' : 'Lined up! Press <kbd>Space</kbd> to throw', 5, () => !lockOn)) return;
+  const nextK = KICKERS.find((k) => k > p.s);
+  if (nextK !== undefined && nextK - p.s < 75 && hint('jump', 'Jump ahead: land it straight for a boost', 4)) return;
+  if (t > 7 && p.draft < 0.3 && racers.some((o) => o !== p && o.s - p.s > 6 && o.s - p.s < 26 && Math.abs(o.u - p.u) < 5) && hint('draft', 'Tuck in right behind a sleigh: its slipstream pulls you along', 7, () => p.draft > 0.6)) return;
+  if (told.draft && p.draft > 0.6 && hint('drafting', 'That’s it. Pull out and pass when you’re close', 3)) return;
+  if (p.ammo === 0 && hint('ammo', 'Out of snowballs: drive through a blue ring', 4, () => p.ammo > 0)) return;
+}
 
 function handleEvent(e) {
   switch (e.t) {
@@ -722,6 +786,7 @@ function step(dt) {
   player.inBrake = !!(keys.ArrowDown || keys.KeyS || touchBrake);
   sim.step(dt);
   for (const e of sim.drain()) handleEvent(e);
+  updateLock(dt); updateTutorial(dt);
 
   for (const r of racers) {
     // ---- place mesh from physics state
@@ -844,11 +909,19 @@ let live = null;             // what the server says is happening right now
 function paintNet() {
   netEl.className = 'net ' + (net.status === 'online' ? 'on' : net.status === 'offline' ? 'off' : 'wait');
   let txt = net.status === 'online' && net.country.name ? `Online from ${net.country.name}` : STATUS[net.status];
-  if (net.status === 'online' && live) {
-    if (live.racing > 0) txt += ` · ${live.racing} racing now`;
-    else if (live.online > 1) txt += ` · ${live.online} riders online`;
-  }
   netEl.textContent = txt;
+  paintLive();
+}
+const ORD = (n) => n + (n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th');
+function ago(ms) { const s = Math.max(0, ms / 1000); return s < 50 ? 'just now' : s < 3300 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago'; }
+/** the menu's live card: straight from the game server, refreshed every few seconds */
+function paintLive() {
+  const now = $('liveNow'), list = $('liveList');
+  if (net.status !== 'online' || !live) { now.textContent = net.status === 'offline' ? 'Server unreachable' : 'Connecting to the mountain…'; now.className = 'idle'; list.innerHTML = ''; return; }
+  const busy = live.racing > 0;
+  now.className = busy ? '' : 'idle';
+  now.textContent = busy ? `${live.racing} racing now in ${live.races} ${live.races === 1 ? 'race' : 'races'}` : live.online > 1 ? `${live.online} riders online` : 'Quiet right now: start a race';
+  list.innerHTML = (live.recent || []).slice(0, 3).map((a) => `<li><span class="flag">${esc(a.flag || '··')}</span><span class="cn">${esc(a.name)} finished ${ORD(a.place)}, +${a.pts}</span><span class="pt">${ago((net.rtt < 900 ? net.serverNow() : Date.now()) - a.at)}</span></li>`).join('');
 }
 // A dropped connection (network blip, server restart) should not end anything.
 // Mid-race the other sleighs carry on locally while we reconnect and rejoin the same race;
@@ -956,7 +1029,7 @@ net.onMsg = (m) => {
       if (linkCode && state === 'menu' && !window.__autoJoined) { window.__autoJoined = true; $('joinForm').requestSubmit(); }
       break;
     case 'lobby': if (state === 'lobby') renderLobby(m); break;
-    case 'stats': live = m.stats; if (state === 'menu' || state === 'lobby') paintNet(); break;
+    case 'stats': live = m.stats; if (state === 'menu' || state === 'lobby') paintLive(); break;
     case 'resumed':
       linkLost = false;
       snaps.forEach((b) => { b.length = 0; });

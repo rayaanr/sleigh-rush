@@ -182,6 +182,22 @@ body.done #draft{opacity:0}
 @media (prefers-reduced-motion:reduce){#rush{display:none}}
 body:not(.inrace) #rush,body.done #rush{opacity:0!important}
 
+
+/* live feed from the game server, first-race hints, throw lock */
+.live{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-size:13px}
+.live>b{display:flex;align-items:center;gap:7px;font-weight:600}.live>b:before{content:"";width:8px;height:8px;border-radius:50%;background:#2fb36b;box-shadow:0 0 0 0 rgba(47,179,107,.5);animation:livePulse 1.8s infinite}
+.live>b.idle:before{background:#c3ccd9;animation:none}
+@keyframes livePulse{70%{box-shadow:0 0 0 7px rgba(47,179,107,0)}100%{box-shadow:0 0 0 0 rgba(47,179,107,0)}}
+#liveList{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:3px;color:var(--muted)}
+#liveList li{display:flex;gap:7px;align-items:center}#liveList .cn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}#liveList .pt{font-size:12px;white-space:nowrap}
+#liveList:empty{display:none}
+#hint{position:absolute;left:50%;top:42%;transform:translate(-50%,6px);max-width:min(86vw,460px);text-align:center;background:rgba(16,26,46,.86);color:#fff;font-size:17px;font-weight:600;line-height:1.3;padding:11px 18px;border-radius:14px;opacity:0;transition:opacity .25s,transform .25s;pointer-events:none}
+#hint.on{opacity:1;transform:translate(-50%,0)}#hint kbd{display:inline-block;background:#fff;color:var(--ink);border-radius:6px;padding:1px 7px;margin:0 2px;font:600 14px Fredoka,sans-serif}
+body.done #hint{opacity:0}
+#throw.lock{box-shadow:0 0 0 4px #fff,0 0 0 9px rgba(255,255,255,.35)}
+@media (max-height:500px){#hint{top:30%;font-size:15px;padding:8px 14px}}
+@media (max-height:500px) and (orientation:landscape){.live{margin-top:6px;padding-top:6px}#liveList li:nth-child(n+2){display:none}}
+
 /* phones held sideways: everything fits one screen, nothing important below the fold */
 @media (max-height:500px) and (orientation:landscape){
   body #menu{grid-template-columns:minmax(0,1fr) minmax(0,300px);align-items:center;align-content:center;padding:12px max(18px,env(safe-area-inset-left)) 12px;gap:18px;overflow-y:auto}
@@ -235,6 +251,7 @@ body:not(.inrace) #rush,body.done #rush{opacity:0!important}
     <div class="boardHead"><h2>Country leaderboard</h2><span class="note">Online races</span></div>
     <ol id="boardList"><li class="empty">Loading…</li></ol>
     <p id="boardYou" class="boardYou"></p>
+    <div class="live"><b id="liveNow">Connecting…</b><ul id="liveList"></ul></div>
   </div>
   <div class="howto">
     <h2 class="xmas">How to play</h2>
@@ -270,6 +287,7 @@ body:not(.inrace) #rush,body.done #rush{opacity:0!important}
   <div id="feed"></div>
   <div id="ammo"></div>
   <div id="toast" class="xmas"></div>
+  <div id="hint"></div>
   <button id="left" class="ctl" type="button" aria-label="Steer left"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
   <button id="right" class="ctl" type="button" aria-label="Steer right"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button>
   <button id="throw" class="ctl" type="button">Throw</button>
@@ -287,6 +305,7 @@ body:not(.inrace) #rush,body.done #rush{opacity:0!important}
     <div class="tags">
       <div><b id="stTime">0:00.00</b><span>Race time</span></div>
       <div><b id="stHits">0</b><span>Snowball hits</span></div>
+      <div><b id="stStyle">0</b><span>Style</span></div>
       <div class="hi"><b id="stPts">+0</b><span id="stPtsLbl">Points</span></div>
     </div>
   </div>

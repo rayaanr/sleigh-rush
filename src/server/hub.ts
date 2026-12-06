@@ -1,6 +1,6 @@
 // Rooms, matchmaking and race hosting. Knows nothing about the transport: the
 // Netlify Server entry and the local dev server both feed it the same events.
-import { RaceSim, makeRacer, START_DELAY, type Racer } from '../shared/sim.ts';
+import { RaceSim, makeRacer, stylePoints, START_DELAY, type Racer } from '../shared/sim.ts';
 import { FINISH_S, WALL } from '../shared/track.ts';
 import { clamp } from '../shared/math.ts';
 import { wireRacer, wireBall } from '../shared/wire.ts';
@@ -8,7 +8,7 @@ import { Board, pointsFor } from './board.ts';
 export { wireRacer, wireBall };
 import {
   PROTOCOL, SNAP_HZ, MAX_RACERS, QUICK_LOBBY_SECS, FINISH_GRACE_SECS, RACE_MAX_SECS, ROOM_CODE_CHARS, RESUME_GRACE_SECS,
-  cleanName, type ClientMsg, type ServerMsg, type RacerInfo, type WireRacer, type WireBall, type LiveStats,
+  cleanName, type ClientMsg, type ServerMsg, type RacerInfo, type WireRacer, type WireBall, type LiveStats, type Activity, type Award,
 } from '../shared/protocol.ts';
 
 export interface Conn { send(data: string): void; close(code?: number, reason?: string): void }
@@ -48,6 +48,7 @@ export class Hub {
   private rooms = new Map<string, Room>();
   private races = new Map<string, Room>();        // running races by id, so dropped players can find theirs
   private statsAt = 0;
+  private recent: Activity[] = [];                // latest finishes, newest first, for the menu's live feed
   private awards = new Map<string, number[]>();   // recent award times per address
   // Wall-clock time: a replacement server instance carries on with the same race clock.
   constructor(private now: () => number = () => Date.now(), public board: Board = new Board()) {}
@@ -55,7 +56,7 @@ export class Hub {
   get live(): LiveStats {
     let racing = 0, races = 0;
     for (const r of this.rooms.values()) if (r.phase === 'race' && r.members.length) { races++; racing += r.members.length; }
-    return { online: this.players.size, racing, races };
+    return { online: this.players.size, racing, races, recent: this.recent };
   }
   get stats() { return { players: this.players.size, rooms: this.rooms.size, ...this.live }; }
 
@@ -114,6 +115,8 @@ export class Hub {
       for (const p of this.players.values()) if (!p.room || p.room.phase === 'lobby') { try { p.conn.send(data); } catch { /* closing */ } }
     }
   }
+  /** add a finish to the live feed (newest first, last six kept) */
+  note(a: Activity) { this.recent.unshift(a); this.recent.length = Math.min(this.recent.length, 6); }
   private drop(room: Room) { this.rooms.delete(room.code); if (room.raceId) this.races.delete(room.raceId); }
 
   // ------------------------------------------------------------ lobbies
@@ -249,13 +252,14 @@ export class Hub {
         : { k: r.k, time: sim.time + Math.max(0, FINISH_S - r.s) / Math.max(20, r.v), est: true });
       list.sort((a, b) => a.time - b.time);
       // points for each human who actually crossed the line, credited to their country
-      const awards: { k: number; pts: number }[] = [];
+      const awards: Award[] = [];
       for (const m of room.members) {
         const r = m.k >= 0 ? sim.racers[m.k] : null;
         if (!r || !r.finished || r.finishTime < 30) continue;
         const place = list.findIndex((x) => x.k === r.k) + 1;
-        const pts = pointsFor(place, r.hits);
-        awards.push({ k: r.k, pts });
+        const style = stylePoints(r), pts = pointsFor(place, r.hits, style);
+        awards.push({ k: r.k, pts, place, hits: r.hits, style });
+        this.note({ name: m.name, flag: m.country.code, place, pts, at: this.now() });
         if (this.mayAward(m.ip)) this.board.add(m.country.code, m.country.name, pts, place === 1);
       }
       this.broadcast(room, { t: 'results', list, awards });

@@ -6,7 +6,9 @@ import { getStore } from '@netlify/blobs';
 export interface CountryRow { code: string; name: string; points: number; races: number; wins: number }
 
 export const PLACE_POINTS = [100, 80, 65, 50, 40, 30, 20, 10];
-export const pointsFor = (place: number, hits: number) => (PLACE_POINTS[place - 1] ?? 0) + Math.min(25, hits * 5);
+export const HIT_MAX = 25;
+/** place points, plus 5 per snowball hit (capped), plus style (already capped by the race rules) */
+export const pointsFor = (place: number, hits: number, style = 0) => (PLACE_POINTS[place - 1] ?? 0) + Math.min(HIT_MAX, hits * 5) + Math.max(0, Math.min(20, Math.floor(style)));
 
 /** previews and branch deploys get their own board, so test races never touch the real one */
 // v2: the first board was retired because a test race on a preview deploy had written to it

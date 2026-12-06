@@ -22,6 +22,7 @@ export interface Racer {
   inSteer: number; inBrake: boolean;   // latest input (control === 'input')
   nWall: number; nRock: number;
   draft: number;          // 0..1: how much of a tow this sleigh is getting from the one ahead
+  jumps: number; draftT: number; airAcc: number;   // style: clean jumps, seconds spent in a slipstream
 }
 export interface Ball { id: string; s: number; u: number; y: number; vs: number; vu: number; vy: number; life: number; owner: Racer }
 
@@ -45,6 +46,9 @@ export const GRID: [number, number][] = [[-7.5, 0], [-2.5, 0], [2.5, 0], [7.5, 0
 /** grid slot -> starting box (the local player starts second row middle in solo) */
 const GRID_ORDER = [5, 0, 1, 2, 3, 4, 6, 7];
 export const START_DELAY = 3.2;
+/** bonus points for driving with flair: 2 per jump, 1 per two seconds in a slipstream, capped */
+export const STYLE_MAX = 20;
+export const stylePoints = (r: { jumps: number; draftT: number }) => Math.min(STYLE_MAX, r.jumps * 2 + Math.floor(r.draftT / 2));
 // Slipstream: tuck in behind another sleigh and it punches the hole in the air for you.
 const DRAFT_NEAR = 3.5, DRAFT_FAR = 24;      // metres behind the sleigh ahead
 const DRAFT_DRAG = 0.6, DRAFT_PULL = 2.4;    // share of air drag removed, and extra pull (m/s²)
@@ -76,7 +80,7 @@ export function resetRacer(r: Racer) {
   r.targetU = r.u;
   r.finished = false; r.finishTime = 0; r.stopped = false;
   r.hitCd = 0; r.hits = 0; r.nWall = 0; r.nRock = 0;
-  r.inSteer = 0; r.inBrake = false; r.draft = 0;
+  r.inSteer = 0; r.inBrake = false; r.draft = 0; r.jumps = 0; r.draftT = 0; r.airAcc = 0;
 }
 
 export class RaceSim {
@@ -219,7 +223,7 @@ export class RaceSim {
   }
 
   /** how strong a tow r is getting right now (0..1), from the best-placed sleigh ahead */
-  private tow(r: Racer) {
+  tow(r: Racer) {
     if (r.air || r.finished || r.v < 14) return 0;
     let best = 0;
     for (const o of this.racers) {
@@ -419,6 +423,14 @@ export class RaceSim {
         }
       }
       r.wobble = Math.max(0, r.wobble - dt);
+    }
+
+    // ---- style: counted from position and air state, so it works for sleighs driven elsewhere too
+    if (racing) for (const r of this.racers) {
+      if (r.finished) continue;
+      if (r.air) r.airAcc += dt;
+      else { if (r.airAcc >= AIR_MIN) r.jumps++; r.airAcc = 0; }
+      if ((this.owned(r) ? r.draft : this.tow(r)) > 0.5) r.draftT += dt;
     }
 
     // ---- sleigh-to-sleigh bumps (equal mass). Each machine moves only the sleighs it owns.
