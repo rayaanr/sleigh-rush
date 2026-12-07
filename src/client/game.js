@@ -416,8 +416,8 @@ function updateSnow(dt, center) {
 const COLORS = [0xff6a2b, 0x2b7bff, 0x22b573, 0xf2c14e, 0xb44fe0, 0xe2343f, 0x19b8c4, 0xf26fb1];
 // rider look, jacket colour, scarf colour per racer
 const RIDER = [['you', 0x2a6fdb, 0xf2c14e], ['nimal', 0xe2343f, 0xf2c14e], ['priya', 0x22b573, 0xffffff], ['jake', 0x2b3a55, 0xff6a2b], ['lena', 0xb44fe0, 0xffffff], ['kenji', 0x19b8c4, 0xe2343f], ['ana', 0xf26fb1, 0x2b7bff], ['omar', 0x1f8a5b, 0xf2c14e]];
-const NAMES = ['You', 'Nimal', 'Priya', 'Jake', 'Lena', 'Kenji', 'Ana', 'Omar'];
-const FLAGS = ['LK', 'LK', 'IN', 'US', 'DE', 'JP', 'BR', 'AE'];
+const NAMES = ['You', 'Jake', 'Emma', 'Liam', 'Lena', 'Chloe', 'Lars', 'Sofia'];
+const FLAGS = ['LK', 'US', 'GB', 'IE', 'DE', 'FR', 'NO', 'IT'];
 const racers = sim.racers;
 for (let k = 0; k < 8; k++) {
   const r = makeRacer(k, NAMES[k], FLAGS[k], k === 0 ? 'input' : 'ai', k === 0);
