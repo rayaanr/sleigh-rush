@@ -21,8 +21,8 @@ interface Player {
 }
 
 const BOTS: [string, string][] = [
-  ['Nimal', 'LK'], ['Priya', 'IN'], ['Jake', 'US'], ['Lena', 'DE'], ['Kenji', 'JP'], ['Ana', 'BR'], ['Omar', 'AE'],
-  ['Sofia', 'IT'], ['Liam', 'IE'], ['Mei', 'SG'], ['Aroha', 'NZ'], ['Lars', 'NO'], ['Chloe', 'FR'], ['Tomás', 'AR'],
+  ['Jake', 'US'], ['Emma', 'GB'], ['Liam', 'IE'], ['Lena', 'DE'], ['Chloe', 'FR'], ['Lars', 'NO'], ['Sofia', 'IT'],
+  ['Noah', 'CA'], ['Mia', 'AU'], ['Lucas', 'ES'], ['Olivia', 'US'], ['Ben', 'NL'], ['Ella', 'SE'], ['Max', 'AT'],
 ];
 const SUB = 1 / 60;
 const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
