@@ -2,15 +2,16 @@
 // snowballs. No rendering here: the browser draws from this state and turns the
 // emitted events into particles and sounds; the server runs it for bots.
 import { clamp, lerp, rand, wrapA } from './math.ts';
-import { G, HALF_W, WALL, START_S, FINISH_S, RUNOUT_END, groundH, curvAt } from './track.ts';
-import { buildCourse, type Obstacle, type Pickup } from './course.ts';
+import { G, HALF_W, WALL, START_S, FINISH_S, RUNOUT_END, DEFAULT_TRACK, groundH, curvAt, useTrack, lapOf } from './track.ts';
+import { buildCourse, COURSE_SEED, type Obstacle, type Pickup } from './course.ts';
 
 /** who moves this sleigh: local keys/touch, a bot on this machine, or a player elsewhere */
 export type Control = 'input' | 'ai' | 'remote';
 export type Phase = 'grid' | 'race' | 'after';
 
 export interface Racer {
-  k: number;              // grid slot 0..7 (also picks colours and the finish lane)
+  k: number;              // racer number 0..7 (also picks colours and the finish lane)
+  g?: number;             // starting box, when the field is not the usual eight
   name: string; flag: string; human: boolean; control: Control;
   s: number; u: number; vs: number; vu: number; v: number;
   psi: number; spinW: number; y: number; vy: number; air: boolean; airT: number;
@@ -60,13 +61,13 @@ export function maxCornerSpeed(kap: number) {
   return Math.sqrt(lat / Math.max(1e-4, Math.abs(kap)));
 }
 
-export function makeRacer(k: number, name: string, flag: string, control: Control, human: boolean): Racer {
-  const r = { k, name, flag, control, human } as Racer;
+export function makeRacer(k: number, name: string, flag: string, control: Control, human: boolean, g?: number): Racer {
+  const r = { k, name, flag, control, human, g } as Racer;
   resetRacer(r);
   return r;
 }
 export function resetRacer(r: Racer) {
-  const gp = GRID[GRID_ORDER[r.k]];
+  const gp = GRID[r.g ?? GRID_ORDER[r.k]] ?? GRID[0];
   r.s = START_S + gp[1]; r.u = gp[0];
   r.vs = 0; r.vu = 0; r.v = 0;
   r.psi = 0; r.spinW = 0;
@@ -95,11 +96,27 @@ export class RaceSim {
   private ballN = 0;
   private events: SimEvent[] = [];
 
-  constructor(seed?: number) {
+  trackId = DEFAULT_TRACK; laps = 1; seed = COURSE_SEED;
+
+  constructor(opts: { track?: string; laps?: number; seed?: number } = {}) {
+    this.obstacles = []; this.pickups = [];
+    this.setup(opts.track ?? DEFAULT_TRACK, opts.laps ?? 1, opts.seed ?? COURSE_SEED);
+  }
+  /** choose the track, the number of laps and where this race's rocks and gifts go */
+  setup(track: string, laps: number, seed: number) {
+    this.trackId = track; this.laps = laps; this.seed = seed;
+    this.use();
     const c = buildCourse(seed);
     this.obstacles = c.obstacles;
     this.pickups = c.pickups;
   }
+  /** make this race's track the current one (a server runs races on different tracks) */
+  use() { useTrack(this.trackId, this.laps); }
+  /** finish line, as race distance */
+  get finish() { this.use(); return FINISH_S; }
+  get raceLength() { this.use(); return FINISH_S - START_S; }
+  /** 1-based lap a sleigh is on */
+  lap(r: { s: number }) { this.use(); return lapOf(r.s) + 1; }
 
   /** events since the last call */
   drain(): SimEvent[] { const e = this.events; this.events = []; return e; }
@@ -107,6 +124,7 @@ export class RaceSim {
   owned(r: Racer) { return r.control !== 'remote'; }
 
   reset() {
+    this.use();
     this.racers.forEach(resetRacer);
     this.balls.length = 0;
     this.obstacles.forEach((o) => { o.alive = true; });
@@ -127,6 +145,7 @@ export class RaceSim {
 
   throwBall(r: Racer, id?: string): Ball | null {
     if (r.ammo <= 0 || r.stun > 0) return null;
+    this.use();
     r.ammo--;
     const c = Math.cos(r.psi), sn = Math.sin(r.psi), V0 = 30;
     // aim along the slope ahead (a real throw is aimed at the target, not at the horizon)
@@ -390,6 +409,7 @@ export class RaceSim {
   }
 
   step(dt: number) {
+    this.use();
     const racing = this.phase === 'race';
     if (racing) this.time += dt;
     let ref = this.bandRef;

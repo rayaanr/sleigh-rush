@@ -8,9 +8,11 @@ Built for [Netlify Unwrapped](https://www.netlify.com/unwrapped/) 2026, week 1 (
 
 ## How to play
 
-- **Quick race** puts you in the next race. It starts after 12 seconds, and bots fill any empty seats.
-- **Race a friend** gives you a 4-letter code and a link to share. The host starts the race.
-- **Practice offline** is a solo race against bots. It scores no points.
+- **Quick race** puts you in the next race. It starts after 12 seconds, and bots fill any empty seats. Each quick race is on a randomly chosen track.
+- **Race a friend** gives you a 4-letter code and a link to share. Only the people with the code race: there are no bots unless the host ticks **Add bots**. The host picks the track and the number of laps, then starts the race.
+- **Practice offline** is a solo race against bots on the track and laps you choose. It scores no points.
+
+There are four tracks, from the 1.1 km Pinecone Sprint to the 3.8 km Glacier Run, and a race can be 1 to 3 laps. Crossing the lap line puts you back at the top of the mountain at full speed. Rocks, snowmen, snowball piles and gifts are laid out afresh for every race, and differently on each lap.
 
 | | Keyboard | Phone |
 |---|---|---|
@@ -68,7 +70,8 @@ tests/                    Unit tests (Vitest) and browser test scripts (Playwrig
 
 ### Limits and safeguards
 
-- The server trusts each browser for its own sleigh's position and finish. To keep the leaderboard fair it refuses finishes under 40 seconds after the start, caps snowball-hit points, and limits how many awards one network address can earn per minute.
+- The server trusts each browser for its own sleigh's position and finish. To keep the leaderboard fair it refuses finishes faster than any sleigh could cover the race distance, caps snowball-hit points, and limits how many awards one network address can earn per minute.
+- A friends race with one rider and no bots is a time trial and scores nothing.
 - Player names are cleaned on the server (14 characters, no markup), and each connection is limited to 90 messages a second.
 - A device running below about 20 frames a second races in slow motion compared with everyone else.
 

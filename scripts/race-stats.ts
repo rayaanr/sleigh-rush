@@ -1,15 +1,15 @@
 // How lively are races? Runs headless 8-bot races and reports times, spread and overtakes.
-// npx tsx scripts/race-stats.ts [races]
+// npx tsx scripts/race-stats.ts [races] [track] [laps]
 import { RaceSim, makeRacer } from '../src/shared/sim.ts';
 
-const N = Number(process.argv[2] || 8);
+const N = Number(process.argv[2] || 8), track = process.argv[3], laps = Number(process.argv[4] || 1);
 const rows: number[][] = [];
 for (let n = 0; n < N; n++) {
-  const sim = new RaceSim();
+  const sim = new RaceSim({ track, laps, seed: n + 1 });
   sim.racers = 'ABCDEFGH'.split('').map((c, k) => makeRacer(k, c, 'LK', 'ai', false));
   sim.reset(); sim.phase = 'race';
   let lead = -1, leadChanges = 0, passes = 0, order = '', drafting = 0, steps = 0, boosts = 0;
-  for (let t = 0; t < 160 && !sim.racers.every((r) => r.finished); t += 1 / 60) {
+  for (let t = 0; t < 900 && !sim.racers.every((r) => r.finished); t += 1 / 60) {
     sim.step(1 / 60);
     for (const e of sim.drain()) if (e.t === 'land' && (e as any).boost > 0) boosts++;
     if (++steps % 30) continue;

@@ -84,7 +84,20 @@ scene.environment = SC.makeEnvironment(renderer, sky);
 scene.environmentIntensity = 0.6;
 
 // ---------------------------------------------------------------- track (shared with the server)
-const { P, T, R, UPV, NS, STEP, START_S, FINISH_S, RUNOUT_END, HALF_W, OFF, KICKERS, frame, mkF, groundH, bankH } = TR;
+const { STEP, START_S, HALF_W, frame, frameL, mkF, bankH } = TR;
+// Height in the world at a race distance. (The sim's own heights keep falling lap after lap; the mountain does not.)
+const groundH = (s, u) => TR.groundH(s, u) + TR.yOff(s);
+const wy = (o) => o.y + TR.yOff(o.s);
+
+// The scenery is rebuilt whenever a race is on a different track.
+let world = null, treeChunks = [], chimneys = [], mapProj = null;
+let snowTex = null, treeVariants = null;
+const spruceHQ = [makeSpruceHQ(1, 9, 2.6), makeSpruceHQ(2, 7, 2.2), makeSpruceHQ(3, 11, 2.9)], spruceM = spruceMaterials();
+function buildWorld() {
+if (world) { scene.remove(world); world.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.isInstancedMesh) o.dispose(); }); }
+world = new THREE.Group(); world.userData.track = TR.TRACK_ID; scene.add(world);
+const { P, R, NS, KICKERS, LAP_END, RUN_L } = TR;
+seed = 1337 + TR.TRACKS.findIndex((t) => t.id === TR.TRACK_ID) * 7919;
 
 // Extra relief on the open slopes beyond the fences. Looks only: sleighs never leave the fenced course.
 const terrH = (i, u) => {
@@ -124,23 +137,23 @@ const CHUNK = 40;   // course samples per scenery chunk (100 m)
   g.setAttribute('uv1', new THREE.Float32BufferAttribute(uv1, 2));
   g.setIndex(idx);
   g.computeVertexNormals();
-  const tex = MD.makeSnowTextures(HALF_W / 220);
+  const tex = snowTex || (snowTex = MD.makeSnowTextures(HALF_W / 220));
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, map: tex.map, normalMap: tex.normal, normalScale: new THREE.Vector2(0.55, 0.55), roughness: 0.78, metalness: 0 }));
   m.receiveShadow = true;
-  scene.add(m);
+  world.add(m);
 }
 
 // race gates every 25 m (alternating red and blue, like giant slalom), plus a blue pair at each jump
 {
   const marks = [];
   let j = 0;
-  for (let s = START_S + 20; s < FINISH_S - 5; s += 25) marks.push([s, j++ % 2 ? SC.GATE_BLUE : SC.GATE_RED]);
+  for (let s = START_S + 20; s < LAP_END - 5; s += 25) marks.push([s, j++ % 2 ? SC.GATE_BLUE : SC.GATE_RED]);
   for (const k of KICKERS) marks.push([k + 12.3, SC.GATE_BLUE], [k + 0.5, SC.GATE_BLUE]);
   const im = new THREE.InstancedMesh(SC.gateGeo(), SC.gateMat(), marks.length * 2);
   const m = new THREE.Matrix4(), F = mkF(), col = new THREE.Color();
   let n = 0;
   for (const [s, c] of marks) {
-    frame(s, F);
+    frameL(s, F);
     for (const side of [-1, 1]) {
       const u = side * (HALF_W + 1.8);
       const base = F.p.clone().addScaledVector(F.r, u).addScaledVector(UP, bankH(F.i, u) - 0.05);
@@ -149,17 +162,16 @@ const CHUNK = 40;   // course samples per scenery chunk (100 m)
     }
   }
   im.castShadow = true; im.frustumCulled = false;
-  scene.add(im);
+  world.add(im);
 }
 
 // trees: detailed spruces, split into chunks so far-away ones are culled
-const treeChunks = [];
+treeChunks = [];
 {
   // far: cheap low-poly cones; near: detailed spruces with bark + needle cards
-  const hq = [makeSpruceHQ(1, 9, 2.6), makeSpruceHQ(2, 7, 2.2), makeSpruceHQ(3, 11, 2.9)];
-  const hqM = spruceMaterials();
+  const hq = spruceHQ, hqM = spruceM;
   // far away, each spruce is a pair of flat cards showing a picture of the detailed tree
-  const variants = SC.farTreeVariants(renderer, [[1, 9, 2.6], [2, 7, 2.2], [3, 11, 2.9]], hq, hqM, scene.environment);
+  const variants = treeVariants || (treeVariants = SC.farTreeVariants(renderer, [[1, 9, 2.6], [2, 7, 2.2], [3, 11, 2.9]], hq, hqM, scene.environment));
   const CH = CHUNK;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), col = new THREE.Color();
   for (let c0 = 0; c0 <= NS; c0 += CH) {
@@ -183,12 +195,12 @@ const treeChunks = [];
       const im = new THREE.InstancedMesh(variants[vi].geo, variants[vi].mat, list.length);
       list.forEach((mm, j) => { im.setMatrixAt(j, mm); im.setColorAt(j, tints[j]); });
       im.computeBoundingSphere();
-      scene.add(im); chunk.far.push(im);
+      world.add(im); chunk.far.push(im);
       for (const part of ['trunk', 'foliage', 'core']) {
         const nm = new THREE.InstancedMesh(hq[vi][part], hqM[part], list.length);
         list.forEach((mm, j) => { nm.setMatrixAt(j, mm); if (part === 'foliage') nm.setColorAt(j, tints[j]); });
         nm.computeBoundingSphere(); nm.castShadow = true; nm.receiveShadow = part !== 'foliage';
-        nm.visible = false; scene.add(nm); chunk.near.push(nm);
+        nm.visible = false; world.add(nm); chunk.near.push(nm);
       }
     });
     treeChunks.push(chunk);
@@ -196,24 +208,24 @@ const treeChunks = [];
 }
 
 // log cabins near the start, split-rail fences along the course
-const chimneys = [];
+chimneys = [];
 {
   const spots = [[12, -30, 0.3], [40, 32, -0.4], [75, -38, 0.1], [140, 34, 0.6], [900, -34, 0.2], [1500, 36, -0.3]];
   spots.forEach(([s, u, rot], k) => {
-    if (s > FINISH_S) return;
+    if (s > LAP_END) return;
     const c = SC.makeCabin(k + 1);
-    const F = frame(s, mkF());
+    const F = frameL(s, mkF());
     c.position.copy(F.p).addScaledVector(F.r, u).addScaledVector(UP, terrH(F.i, u) - 0.35);
     c.lookAt(F.p.clone().addScaledVector(UP, c.position.y - F.p.y));
     c.rotateY(Math.PI + rot);
-    scene.add(c);
+    world.add(c);
     chimneys.push(c);
   });
   // fences: one merged span (post, rails, settled snow) instanced per 100 m chunk
   const spanGeo = SC.fenceSpanGeo(), lists = treeChunks.map(() => []);
   const m = new THREE.Matrix4(), F = mkF(), F2 = mkF(), X = new V(), Z = new V();
-  for (let s = START_S - 20; s < RUNOUT_END + 10; s += 3) {
-    frame(s, F); frame(s + 3, F2);
+  for (let s = START_S - 20; s < RUN_L + 10; s += 3) {
+    frameL(s, F); frameL(s + 3, F2);
     for (const side of [-1, 1]) {
       const u = side * 13.2;
       const a = F.p.clone().addScaledVector(F.r, u).addScaledVector(UP, bankH(F.i, u));
@@ -229,7 +241,7 @@ const chimneys = [];
     const im = new THREE.InstancedMesh(spanGeo, SC.woodMat(), list.length);
     list.forEach((mm, j) => im.setMatrixAt(j, mm));
     im.computeBoundingSphere(); im.castShadow = true; im.receiveShadow = true;
-    scene.add(im); treeChunks[ci].mid.push(im);
+    world.add(im); treeChunks[ci].mid.push(im);
   });
 }
 
@@ -238,27 +250,40 @@ const chimneys = [];
   let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
   for (const p of P) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
   const baseY = (z) => P[Math.round(clamp((z - P[0].z) / (P[NS].z - P[0].z), 0, 1) * NS)].y;
-  scene.add(SC.makeRange({ cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, A: (maxX - minX) / 2 + 150, B: (maxZ - minZ) / 2 + 150, baseY }));
+  world.add(SC.makeRange({ cx: (minX + maxX) / 2, cz: (minZ + maxZ) / 2, A: (maxX - minX) / 2 + 150, B: (maxZ - minZ) / 2 + 150, baseY }));
 }
 
 // start + finish gates
-for (const [s, label, checker] of [[START_S + 8, 'SLEIGH RUSH', false], [FINISH_S, 'FINISH', true]]) {
-  const F = frame(s, mkF());
+for (const [s, label, checker] of [[START_S + 8, 'SLEIGH RUSH', false], [LAP_END, 'FINISH', true]]) {
+  const F = frameL(s, mkF());
   const g = SC.makeArch(label, checker, HALF_W, bankH(F.i, HALF_W + 2.8));
   g.position.copy(F.p);
   g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(F.r, UP, F.t.clone().negate()));
-  scene.add(g);
+  world.add(g);
 }
 
 // jumps: a blue dye line across the lip, the way real courses mark them
 for (const k of KICKERS) {
   const a = [], b = [], F = mkF();
-  const pt = (s, u) => frame(s, F).p.clone().addScaledVector(F.r, u).setY(groundH(s, u) + 0.04);
+  const pt = (s, u) => frameL(s, F).p.clone().addScaledVector(F.r, u).setY(TR.groundHL(s, u) + 0.04);
   for (let u = -HALF_W - 0.5; u <= HALF_W + 0.51; u += 1) { a.push(pt(k + 12.0, u)); b.push(pt(k + 12.6, u)); }
   const line = new THREE.Mesh(SC.stripGeo(a, b, 8), SC.dyeMat());
   line.receiveShadow = true;
-  scene.add(line);
+  world.add(line);
 }
+
+// minimap projection for this track
+{
+  let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+  for (const p of P) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+  mapProj = (p) => {
+    const W = mapCv.width, H = mapCv.height, pad = 14;
+    const sc = Math.min((W - pad * 2) / (maxX - minX), (H - pad * 2) / (maxZ - minZ));
+    return [W / 2 + (p.x - (minX + maxX) / 2) * sc, H - pad - (p.z - minZ) * sc - (H - pad * 2 - (maxZ - minZ) * sc) / 2];
+  };
+}
+}
+buildWorld();
 
 // ---------------------------------------------------------------- models
 const stdMat = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.55, ...o });
@@ -284,8 +309,6 @@ function nameTag(text, color) {
 
 // ---------------------------------------------------------------- obstacles & pickups
 const sim = new RaceSim();
-const obstacles = sim.obstacles;
-const pickups = sim.pickups;
 const rockGeos = [0, 1, 2, 3, 4, 5].map((k) => MD.makeRockGeoHQ(k * 7.3 + 1));
 
 function placeObject(obj, s, u, lift = 0) {
@@ -293,17 +316,36 @@ function placeObject(obj, s, u, lift = 0) {
   obj.position.copy(F.p).addScaledVector(F.r, u).addScaledVector(UP, bankH(F.i, u) + lift);
   obj.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(F.r, UP, F.t.clone().negate()));
 }
-
-for (const o of obstacles) {
-  o.mesh = o.snowman ? SC.makeSnowman(obstacles.indexOf(o) + 1) : SC.makeRock(rockGeos[o.geo], o);
-  placeObject(o.mesh, o.s, o.u);
-  if (!o.snowman) o.mesh.children[0].rotation.y = o.yaw; else o.mesh.rotateY((obstacles.indexOf(o) * 0.7) % 0.8 - 0.4);
-  scene.add(o.mesh);
+// Rocks, snowmen, snowball piles and gifts: laid out afresh for every race. Each lap has its
+// own stretch of the layout, so only the lap you are on is drawn.
+let props = null;
+function buildProps() {
+  if (props) { scene.remove(props); props.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
+  props = new THREE.Group(); scene.add(props);
+  sim.obstacles.forEach((o, i) => {
+    o.lap = TR.lapOf(o.s);
+    o.mesh = o.snowman ? SC.makeSnowman(i + 1) : SC.makeRock(rockGeos[o.geo], o);
+    placeObject(o.mesh, o.s, o.u);
+    if (!o.snowman) o.mesh.children[0].rotation.y = o.yaw; else o.mesh.rotateY((i * 0.7) % 0.8 - 0.4);
+    props.add(o.mesh);
+  });
+  sim.pickups.forEach((p, i) => {
+    p.lap = TR.lapOf(p.s);
+    p.mesh = p.kind === 'ammo' ? SC.makePile() : SC.makeGift(i);
+    placeObject(p.mesh, p.s, p.u, p.kind === 'ammo' ? 0 : 0.9);
+    props.add(p.mesh);
+  });
 }
-for (const p of pickups) {
-  p.mesh = p.kind === 'ammo' ? SC.makePile() : SC.makeGift(pickups.indexOf(p));
-  placeObject(p.mesh, p.s, p.u, p.kind === 'ammo' ? 0 : 0.9);
-  scene.add(p.mesh);
+buildProps();
+/** the race about to be run: which track, how many laps, and the seed that places rocks and gifts */
+let course = { track: TR.TRACK_ID, laps: 1, seed: sim.seed };
+let lastLap = 1;
+function setCourse(c) {
+  sim.setup(c.track, c.laps, c.seed);
+  course = { track: c.track, laps: c.laps, seed: c.seed };
+  if (world.userData.track !== TR.TRACK_ID) buildWorld();
+  buildProps();
+  lastLap = 1; camInit = false;
 }
 
 // ---------------------------------------------------------------- particles
@@ -418,19 +460,23 @@ const COLORS = [0xff6a2b, 0x2b7bff, 0x22b573, 0xf2c14e, 0xb44fe0, 0xe2343f, 0x19
 const RIDER = [['you', 0x2a6fdb, 0xf2c14e], ['nimal', 0xe2343f, 0xf2c14e], ['priya', 0x22b573, 0xffffff], ['jake', 0x2b3a55, 0xff6a2b], ['lena', 0xb44fe0, 0xffffff], ['kenji', 0x19b8c4, 0xe2343f], ['ana', 0xf26fb1, 0x2b7bff], ['omar', 0x1f8a5b, 0xf2c14e]];
 const NAMES = ['You', 'Jake', 'Emma', 'Liam', 'Lena', 'Chloe', 'Lars', 'Sofia'];
 const FLAGS = ['LK', 'US', 'GB', 'IE', 'DE', 'FR', 'NO', 'IT'];
-const racers = sim.racers;
+const racers = sim.racers, allRacers = [];
 for (let k = 0; k < 8; k++) {
   const r = makeRacer(k, NAMES[k], FLAGS[k], k === 0 ? 'input' : 'ai', k === 0);
   r.mesh = makeSleighHQ(COLORS[k], RIDER[k][1], k + 1, { look: LOOKS[RIDER[k][0]], scarf: RIDER[k][2] });
   r.color = COLORS[k]; r.player = k === 0;
   scene.add(r.mesh);
-  racers.push(r);
+  racers.push(r); allRacers.push(r);
 }
 let player = racers[0];
 /** names, flags and who is who: solo = you in slot 0 + 7 bots; online = what the server says */
 function setRoster(list, you) {
-  for (const r of racers) {
+  racers.length = 0;
+  for (const r of allRacers) {
     const info = list[r.k];
+    r.mesh.visible = !!info;
+    if (!info) continue;          // a friends race can have fewer than eight sleighs
+    racers.push(r); r.g = info.g;
     r.name = info.name; r.flag = info.flag; r.human = info.human;
     r.player = r.k === you;
     r.control = r.player ? 'input' : online ? 'remote' : 'ai';
@@ -448,12 +494,10 @@ const ballMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8
 
 function resetRace() {
   sim.reset();
-  finT = 0;
+  finT = 0; lastLap = 1;
   for (const r of racers) { const rig = r.mesh.userData.rig; rig.rotation.set(0, 0, 0); rig.rotation.order = 'YXZ'; }
   ballMeshes.forEach((m) => scene.remove(m));
   ballMeshes.clear();
-  obstacles.forEach((o) => { o.mesh.visible = true; });
-  pickups.forEach((p) => { p.mesh.visible = true; });
 }
 
 const throwBall = (r) => !!sim.throwBall(r);
@@ -464,25 +508,15 @@ const hud = $('hud'), menu = $('menu'), results = $('results'), cdEl = $('countd
 const draftEl = $('draft'), draftBar = $('draftBar'), rushEl = $('rush');
 const posEl = $('pos'), timeEl = $('time'), feedEl = $('feed'), ammoEl = $('ammo'), toastEl = $('toast');
 const mapCv = $('minimap'), mctx = mapCv.getContext('2d');
-let mapProj;
-{
-  let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
-  for (const p of P) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
-  mapProj = (p) => {
-    const W = mapCv.width, H = mapCv.height, pad = 14;
-    const sc = Math.min((W - pad * 2) / (maxX - minX), (H - pad * 2) / (maxZ - minZ));
-    return [W / 2 + (p.x - (minX + maxX) / 2) * sc, H - pad - (p.z - minZ) * sc - (H - pad * 2 - (maxZ - minZ) * sc) / 2];
-  };
-}
 function drawMap() {
   const W = mapCv.width, H = mapCv.height;
   mctx.clearRect(0, 0, W, H);
   mctx.lineJoin = mctx.lineCap = 'round';
-  const path = () => { mctx.beginPath(); for (let i = 0; i <= NS; i += 4) { const [x, y] = mapProj(P[i]); i ? mctx.lineTo(x, y) : mctx.moveTo(x, y); } };
+  const path = () => { mctx.beginPath(); for (let i = 0; i <= TR.NS; i += 4) { const [x, y] = mapProj(TR.P[i]); i ? mctx.lineTo(x, y) : mctx.moveTo(x, y); } };
   path(); mctx.strokeStyle = 'rgba(15,25,40,.35)'; mctx.lineWidth = 10; mctx.stroke();
   path(); mctx.strokeStyle = '#ffffff'; mctx.lineWidth = 6; mctx.stroke();
   // finish star
-  const [fx, fy] = mapProj(frame(FINISH_S, F2).p);
+  const [fx, fy] = mapProj(frameL(TR.LAP_END, F2).p);
   mctx.beginPath();
   for (let k = 0; k < 10; k++) { const ang = -Math.PI / 2 + k * Math.PI / 5, rr = k % 2 ? 4 : 9; mctx.lineTo(fx + Math.cos(ang) * rr, fy + Math.sin(ang) * rr); }
   mctx.closePath(); mctx.fillStyle = '#f2c14e'; mctx.fill(); mctx.lineWidth = 1.5; mctx.strokeStyle = '#9a6a14'; mctx.stroke();
@@ -520,7 +554,7 @@ function ranking() {
 function updateHud() {
   const rk = ranking();
   const place = rk.indexOf(player) + 1;
-  posEl.innerHTML = `<b>${place}<sup>${ord(place).replace(/\d+/, '')}</sup></b><span>of 8</span>`;
+  posEl.innerHTML = `<b>${place}<sup>${ord(place).replace(/\d+/, '')}</sup></b><span>of ${racers.length}</span>`;
   timeEl.textContent = fmt(sim.time);
   $('spd').innerHTML = `${Math.round(player.v * 3.6)}<small>km/h</small>`;
   $('spd').classList.toggle('drift', player.slip > 3);
@@ -531,7 +565,7 @@ function updateHud() {
   draftBar.style.width = Math.round(tow * 100) + '%';
   rushEl.style.opacity = state === 'race' && !player.finished ? Math.max(tow * 0.55, player.boost > 0 ? 0.7 : 0).toFixed(2) : '0';
   drawMap();
-  $('dist').textContent = Math.max(0, Math.round(FINISH_S - player.s)) + ' m to finish';
+  $('dist').innerHTML = (TR.LAPS > 1 ? `<b>Lap ${TR.lapOf(player.s) + 1}/${TR.LAPS}</b>` : '') + Math.max(0, Math.round(TR.FINISH_S - player.s)) + ' m to finish';
 }
 
 // ---------------------------------------------------------------- input
@@ -614,12 +648,13 @@ function showResults() {
     for (const x of serverResults) { const r = racers[x.k]; if (!(r.player && r.finished)) r.finishTime = x.time; }
     rk = serverResults.map((x) => racers[x.k]).sort((a, b) => a.finishTime - b.finishTime);
   } else {
-    racers.forEach((r) => { if (!r.finished) { r.finishTime = sim.time + (FINISH_S - r.s) / Math.max(20, r.v); } });
+    racers.forEach((r) => { if (!r.finished) { r.finishTime = sim.time + (TR.FINISH_S - r.s) / Math.max(20, r.v); } });
     rk = [...racers].sort((a, b) => a.finishTime - b.finishTime);
   }
   const place = rk.indexOf(player) + 1;
   const suf = place === 1 ? 'st' : place === 2 ? 'nd' : place === 3 ? 'rd' : 'th';
   $('rkN').textContent = place; $('rkS').textContent = suf;
+  $('resSub').textContent = trackName(course.track) + (course.laps > 1 ? ` · ${course.laps} laps` : '');
   $('rkLbl').textContent = place === 1 ? 'You won the race' : place <= 3 ? 'Podium finish' : place <= 6 ? 'Good race' : 'Keep practising';
   $('results').dataset.place = place <= 3 ? 'top' : 'rest';
   $('stTime').textContent = fmt(player.finishTime);
@@ -627,7 +662,7 @@ function showResults() {
   $('stHits').textContent = award ? award.hits : player.hits || 0;
   $('stStyle').textContent = '+' + (award ? award.style : stylePoints(player));
   const target = award ? award.pts : 0;
-  $('stPtsLbl').textContent = !wasOnline ? 'Practice: no points' : award && net.country.name ? 'Points for ' + net.country.name : 'Points';
+  $('stPtsLbl').textContent = !wasOnline ? 'Practice: no points' : award && !award.pts && racers.length < 2 ? 'Time trial: no points' : award && net.country.name ? 'Points for ' + net.country.name : 'Points';
   let shown = 0;
   const tick = () => { if (!target) { $('stPts').textContent = '0'; return; } shown = Math.min(target, shown + Math.ceil(target / 25)); $('stPts').textContent = '+' + shown; if (shown < target) requestAnimationFrame(tick); };
   $('stPts').textContent = '+0'; setTimeout(tick, 700);
@@ -706,8 +741,8 @@ function updateTutorial(dt) {
   if (t > 0.8 && hint('steer', touch ? 'Steer with the <kbd>‹</kbd> <kbd>›</kbd> buttons' : 'Steer with <kbd>←</kbd> <kbd>→</kbd>', 6, () => Math.abs(p.inSteer) > 0.5 && sim.time > 2.5)) return;
   if (!told.steer) return;
   if (lockOn && hint('throw', touch ? 'Lined up! Tap <kbd>Throw</kbd>' : 'Lined up! Press <kbd>Space</kbd> to throw', 5, () => !lockOn)) return;
-  const nextK = KICKERS.find((k) => k > p.s);
-  if (nextK !== undefined && nextK - p.s < 75 && hint('jump', 'Jump ahead: land it straight for a boost', 4)) return;
+  const ps = TR.loc(p.s), nextK = TR.KICKERS.find((k) => k > ps);
+  if (nextK !== undefined && nextK - ps < 75 && hint('jump', 'Jump ahead: land it straight for a boost', 4)) return;
   if (t > 7 && p.draft < 0.3 && racers.some((o) => o !== p && o.s - p.s > 6 && o.s - p.s < 26 && Math.abs(o.u - p.u) < 5) && hint('draft', 'Tuck in right behind a sleigh: its slipstream pulls you along', 7, () => p.draft > 0.6)) return;
   if (told.draft && p.draft > 0.6 && hint('drafting', 'That’s it. Pull out and pass when you’re close', 3)) return;
   if (p.ammo === 0 && hint('ammo', 'Out of snowballs: drive through a blue ring', 4, () => p.ammo > 0)) return;
@@ -741,12 +776,12 @@ function handleEvent(e) {
       break;
     }
     case 'wall':
-      burst(at(e.r.s, e.r.u, e.r.y + 0.6), 14, 3);
+      burst(at(e.r.s, e.r.u, wy(e.r) + 0.6), 14, 3);
       if (e.r.player) shake = Math.max(shake, 0.3);
       break;
     case 'land':
       if (e.impact < -9) {
-        burst(at(e.r.s, e.r.u, e.r.y + 0.2), 26, 4);
+        burst(at(e.r.s, e.r.u, wy(e.r) + 0.2), 26, 4);
         if (e.r.player) { shake = Math.max(shake, clamp(-e.impact * 0.04, 0.15, 0.6)); if (e.loss > 0.08) toast('Hard landing', '#ffffff'); }
       }
       if (e.r.player && e.boost > 0) { toast(`Air ${e.airT.toFixed(1)}s · boost!`, '#ffffff'); sfx.boost(); buzz(20); }
@@ -770,10 +805,17 @@ function handleEvent(e) {
       if ((e.a.player || e.b.player) && -e.rel > 2) { shake = Math.max(shake, clamp(-e.rel * 0.05, 0.1, 0.4)); if (-e.rel > 6) toast('Bump!', '#fff'); }
       break;
     case 'finish': finishRacer(e.r); break;
-    case 'stopped': burst(at(e.r.s, e.r.u, e.r.y + 0.4), 40, 4); break;
+    case 'stopped': burst(at(e.r.s, e.r.u, wy(e.r) + 0.4), 40, 4); break;
   }
 }
 
+const flashEl = document.getElementById('flash');
+function newLap(n) {
+  camInit = false;
+  flashEl.classList.remove('go'); void flashEl.offsetWidth; flashEl.classList.add('go');
+  toast(n >= TR.LAPS ? 'Final lap' : `Lap ${n} of ${TR.LAPS}`, '#fff');
+  sfx.beep(true); buzz(20);
+}
 function step(dt) {
   sim.phase = state === 'race' ? 'race' : state === 'results' ? 'after' : 'grid';
   // local input
@@ -787,16 +829,19 @@ function step(dt) {
   sim.step(dt);
   for (const e of sim.drain()) handleEvent(e);
   updateLock(dt); updateTutorial(dt);
+  // crossing the lap line puts you back at the top of the mountain
+  const lapNow = TR.lapOf(player.s) + 1;
+  if (lapNow !== lastLap) { if (lapNow > lastLap && state === 'race' && !player.finished) newLap(lapNow); lastLap = lapNow; }
 
   for (const r of racers) {
     // ---- place mesh from physics state
     frame(r.s, F);
     r.mesh.position.copy(F.p).addScaledVector(F.r, r.u);
-    r.mesh.position.y = r.y;
+    r.mesh.position.y = r.wy = wy(r);
     tmpM.makeBasis(F.r, UP, F.t.clone().setY(0).normalize().negate());
     r.mesh.quaternion.setFromRotationMatrix(tmpM);
     const rig = r.mesh.userData.rig;
-    const hS = (groundH(r.s + 1.2, r.u) - groundH(r.s - 1.2, r.u)) / 2.4;
+    const hS = (TR.groundH(r.s + 1.2, r.u) - TR.groundH(r.s - 1.2, r.u)) / 2.4;
     const pitchT = r.air ? Math.atan2(r.vy, Math.max(5, r.v)) * 0.8 : Math.atan(hS);
     const hU = (groundH(r.s, r.u + 0.6) - groundH(r.s, r.u - 0.6)) / 1.2;
     const rollT = -Math.atan(hU) * 0.9 - r.steer * 0.12 - clamp(r.slip * 0.03, 0, 0.12) * Math.sign(r.steer || 1);
@@ -819,11 +864,10 @@ function step(dt) {
     const m = ballMeshes.get(b.id);
     if (!m) continue;
     frame(b.s, F);
-    m.position.copy(F.p).addScaledVector(F.r, b.u); m.position.y = b.y;
+    m.position.copy(F.p).addScaledVector(F.r, b.u); m.position.y = wy(b);
   }
   const t = performance.now() * 0.001;
-  for (const p of pickups) {
-    if (p.cd <= 0 && !p.mesh.visible) p.mesh.visible = true;
+  for (const p of sim.pickups) {
     if (p.kind === 'boost') { const sp = p.mesh.userData.spin; sp.rotation.y = t * 2; sp.position.y = Math.sin(t * 3 + p.s) * 0.2; }
   }
 }
@@ -879,8 +923,8 @@ function updateCamera(dt) {
   const dir = F.t.clone().multiplyScalar(r.vs / sp).addScaledVector(F.r, r.vu / sp).setY(0).normalize();
   if (r.v < 4) dir.copy(F.t).setY(0).normalize();
   const want = r.mesh.position.clone().addScaledVector(dir, -dist);
-  want.y = Math.max(r.y, groundH(r.s - dist, r.u)) + hgt;
-  const look = r.mesh.position.clone().addScaledVector(dir, 11); look.y = r.y + 1.3 - (r.air ? 0 : 0.3);
+  want.y = Math.max(r.wy, TR.groundH(r.s - dist, r.u) + TR.yOff(r.s)) + hgt;
+  const look = r.mesh.position.clone().addScaledVector(dir, 11); look.y = r.wy + 1.3 - (r.air ? 0 : 0.3);
   if (!camInit) { camPos.copy(want); camLook.copy(look); camInit = true; }
   camPos.x = lerp(camPos.x, want.x, 1 - Math.exp(-dt * 20));
   camPos.z = lerp(camPos.z, want.z, 1 - Math.exp(-dt * 20));
@@ -898,7 +942,7 @@ function updateCamera(dt) {
 // ---------------------------------------------------------------- online: menu, lobby, network race
 const net = new Net();
 let startAt = 0, serverResults = null, lobbyEnds = 0, sendT = 0, lastMode = 'quick';
-const snaps = racers.map(() => []);     // per racer: [{ts, w}] from the server, oldest first
+const snaps = allRacers.map(() => []);     // per racer: [{ts, w}] from the server, oldest first
 const nameEl = $('name'), netEl = $('net');
 try { nameEl.value = localStorage.getItem('sr-name') || ''; } catch (e) { /* private mode */ }
 const myName = () => cleanName(nameEl.value);
@@ -948,7 +992,7 @@ net.onStatus = (s) => {
   }
   if (!linkLost) return;
   if (racing) {
-    net.send({ t: 'resume', race: raceId, k: player.k, startAt, roster: racers.map((r) => ({ k: r.k, name: r.name, flag: r.flag, human: r.human })), states: racers.map(wireRacer), fin: racers.filter((r) => r.finished).map((r) => [r.k, r.finishTime]), hits: player.hits });
+    net.send({ t: 'resume', race: raceId, k: player.k, startAt, course, roster: racers.map((r) => ({ k: r.k, name: r.name, flag: r.flag, human: r.human, ...(r.g === undefined ? {} : { g: r.g }) })), states: racers.map(wireRacer), fin: racers.filter((r) => r.finished).map((r) => [r.k, r.finishTime]), hits: player.hits });
   } else if (state === 'lobby') {
     linkLost = false;
     if (lobbyInfo && lobbyInfo.mode === 'private') net.send({ t: 'create', code: lobbyInfo.code }); else net.send({ t: 'quick' });
@@ -956,14 +1000,36 @@ net.onStatus = (s) => {
 };
 paintNet();
 
+// ---- track and laps pickers (practice on the menu, the host's choice in a friends lobby)
+const trackName = (id) => (TR.TRACK_LIST.find((t) => t.id === id) || TR.TRACK_LIST[0]).name;
+const km = (m) => (m / 1000).toFixed(1) + ' km';
+for (const id of ['soloTrack', 'lbTrack']) $(id).innerHTML = TR.TRACK_LIST.map((t) => `<option value="${t.id}">${t.name} · ${km(t.length)}</option>`).join('');
+for (const id of ['soloLaps', 'lbLaps']) $(id).innerHTML = [1, 2, 3].map((n) => `<option value="${n}">${n} ${n === 1 ? 'lap' : 'laps'}</option>`).join('');
+try { const o = JSON.parse(localStorage.getItem('sr-solo') || '{}'); if (TR.isTrack(o.track)) $('soloTrack').value = o.track; if ([1, 2, 3].includes(o.laps)) $('soloLaps').value = o.laps; } catch (e) { /* ignore */ }
+const soloCourse = () => ({ track: $('soloTrack').value, laps: Number($('soloLaps').value) || 1, seed: 1 + Math.floor(Math.random() * 1e9) });
+/** put a course on screen without starting a race (menu and lobby backdrops) */
+function showCourse(c) {
+  if (c.track === course.track && c.laps === course.laps) return;
+  setCourse({ ...c, seed: c.seed || course.seed });
+  resetRace();
+}
+const paintTitle = () => { $('ribbon').textContent = trackName($('soloTrack').value); };
+for (const id of ['soloTrack', 'soloLaps']) $(id).addEventListener('change', () => {
+  try { localStorage.setItem('sr-solo', JSON.stringify({ track: $('soloTrack').value, laps: Number($('soloLaps').value) })); } catch (e) { /* ignore */ }
+  paintTitle();
+  if (state === 'menu') showCourse(soloCourse());
+});
+paintTitle();
+showCourse(soloCourse());      // the menu backdrop is the track you last practised on
+
 function showMenu() {
   online = false; linkLost = false;
   $('lobby').classList.add('hide'); results.classList.add('hide'); hud.classList.add('hide');
   document.body.classList.remove('inrace', 'done');
-  setRoster(SOLO, 0); resetRace();
+  setRoster(SOLO, 0); showCourse(soloCourse()); resetRace();
   state = 'menu'; menu.classList.remove('hide');
 }
-function solo() { initAudio(); online = false; setRoster(SOLO, 0); startCountdown(); }
+function solo() { initAudio(); online = false; setCourse(soloCourse()); setRoster(SOLO, 0); startCountdown(); }
 function quickRace() {
   initAudio();
   if (!net.online) { solo(); return; }
@@ -976,7 +1042,7 @@ function raceAgain() {
 function openLobby(title) {
   menu.classList.add('hide'); results.classList.add('hide');
   $('lbTitle').textContent = title; $('lbWhen').textContent = ''; $('lbList').innerHTML = '';
-  $('lbCodeRow').classList.add('hide'); $('lbGo').classList.add('hide'); $('lbNote').textContent = 'Empty spots are filled with bots.';
+  $('lbCodeRow').classList.add('hide'); $('lbGo').classList.add('hide'); $('lbOpts').classList.add('hide'); $('lbNote').textContent = '';
   $('lobby').classList.remove('hide');
   hud.classList.add('hide'); document.body.classList.remove('inrace', 'done');
   resetRace();
@@ -997,6 +1063,9 @@ $('joinForm').addEventListener('submit', (e) => {
 });
 $('lbLeave').addEventListener('click', () => { net.send({ t: 'leave' }); showMenu(); });
 $('lbGo').addEventListener('click', () => net.send({ t: 'go' }));
+$('lbTrack').addEventListener('change', () => net.send({ t: 'set', track: $('lbTrack').value }));
+$('lbLaps').addEventListener('change', () => net.send({ t: 'set', laps: Number($('lbLaps').value) }));
+$('lbBots').addEventListener('change', () => net.send({ t: 'set', bots: $('lbBots').checked }));
 $('lbCopy').addEventListener('click', async () => {
   const link = `${location.origin}${location.pathname}?race=${$('lbCode').textContent}`;
   try { if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ title: 'Sleigh Rush', text: 'Race me down the mountain!', url: link }); else { await navigator.clipboard.writeText(link); $('lbCopy').textContent = 'Copied'; setTimeout(() => { $('lbCopy').textContent = 'Copy link'; }, 1500); } } catch (e) { /* cancelled */ }
@@ -1014,11 +1083,23 @@ function renderLobby(m) {
   $('lbCodeRow').classList.toggle('hide', m.mode !== 'private');
   $('lbCode').textContent = m.code;
   $('lbGo').classList.toggle('hide', !(m.mode === 'private' && m.host));
-  $('lbNote').textContent = m.mode === 'private' ? (m.host ? 'Share the code. Start when your friends are in; bots fill the rest.' : 'Waiting for the host to start. Bots fill empty spots.') : 'Empty spots are filled with bots.';
+  // the course: the host of a friends race chooses, everyone else just sees it
+  const mine = m.mode === 'private' && m.host;
+  $('lbOpts').classList.remove('hide');
+  $('lbTrack').value = m.track; $('lbLaps').value = m.laps; $('lbBots').checked = m.bots;
+  $('lbTrack').disabled = $('lbLaps').disabled = $('lbBots').disabled = !mine;
+  $('lbBotsRow').classList.toggle('hide', m.mode !== 'private');
+  showCourse({ track: m.track, laps: m.laps });
+  const alone = m.players.length < 2;
+  $('lbNote').textContent = m.mode !== 'private' ? 'Empty spots are filled with bots.'
+    : m.bots ? (m.host ? 'Share the code. Start when your friends are in; bots fill the rest.' : 'Waiting for the host to start. Bots fill empty spots.')
+    : alone ? 'Friends only, no bots. Share the code; riding alone is a time trial with no points.'
+    : m.host ? 'Friends only, no bots. Start when everyone is in.' : 'Friends only, no bots. Waiting for the host to start.';
   lobbyEnds = m.startsIn === null ? 0 : performance.now() + m.startsIn * 1000;
   const me = myName();
   const rows = m.players.map((p, i) => `<li class="${p.name === me && i === m.players.findIndex((q) => q.name === me) ? 'me' : ''}"><span class="flag">${esc(p.flag || '··')}</span><span class="nm">${esc(p.name)}</span></li>`);
-  for (let i = m.players.length; i < 8; i++) rows.push('<li class="empty"><span class="nm">Bot</span></li>');
+  if (m.bots) for (let i = m.players.length; i < 8; i++) rows.push('<li class="empty"><span class="nm">Bot</span></li>');
+  else if (m.players.length < 8) rows.push('<li class="empty"><span class="nm">Waiting for friends…</span></li>');
   $('lbList').innerHTML = rows.join('');
 }
 
@@ -1046,6 +1127,7 @@ net.onMsg = (m) => {
     case 'start': {
       online = true; serverResults = null; startAt = m.at; raceId = m.race; linkLost = false;
       $('lobby').classList.add('hide');
+      setCourse(m.course);
       setRoster(m.racers, m.you);
       snaps.forEach((b) => { b.length = 0; });
       startCountdown();
@@ -1061,7 +1143,7 @@ net.onMsg = (m) => {
       if (!online) break;
       const target = racers[m.target], by = racers[m.by];
       const b = sim.balls.find((x) => x.id === m.id);
-      burst(b ? at(b.s, b.u, b.y) : target.mesh.position.clone().setY(target.y + 1.5), 30, 5);
+      burst(b ? at(b.s, b.u, wy(b)) : target.mesh.position.clone().setY(wy(target) + 1.5), 30, 5);
       sim.removeBall(m.id);
       if (by.player) { player.hits++; toast('Nice shot', '#ffffff'); sfx.hit(1); }
       feed(`${who(by)} hit ${who(target)} with a snowball`);
@@ -1128,7 +1210,7 @@ function netFrame(dt) {
     }
     const keepY = r.air;
     r.s = w[1]; r.u = w[2]; r.vs = w[3]; r.vu = w[4]; r.vy = w[6]; r.psi = w[7]; r.steer = w[8]; r.air = w[9] > 0; r.wobble = w[10]; r.boost = w[11];
-    r.y = r.air || keepY ? w[5] : groundH(r.s, r.u);
+    r.y = r.air || keepY ? w[5] : TR.groundH(r.s, r.u);
     r.v = Math.hypot(r.vs, r.vu);
   }
   if (state === 'lobby' && lobbyEnds) $('lbWhen').textContent = 'Starts in ' + Math.max(0, Math.ceil((lobbyEnds - performance.now()) / 1000));
@@ -1188,16 +1270,17 @@ function loop(now) {
 
   // cull far tree chunks
   const fs = window.__cam ? window.__cam.s : state === 'menu' ? START_S : player.s;
+  const fl = TR.loc(fs), lapV = TR.lapOf(fs);
   for (const c of treeChunks) {
-    const d = c.s - fs;
+    const d = c.s - fl;
     const near = d > Q.nearBack && d < Q.nearFwd;
     for (const m of c.near) m.visible = near;
     for (const m of c.far) m.visible = !near && d > -180 && d < 1150;
     for (const m of c.mid) { m.visible = d > -170 && d < 620; m.castShadow = d > -90 && d < 140; }
   }
   // props far up or down the course are not drawn
-  for (const o of obstacles) { const d = o.s - fs; o.mesh.visible = o.alive && d > -80 && d < 520; }
-  for (const p of pickups) { const d = p.s - fs; p.mesh.visible = p.cd <= 0 && d > -80 && d < 520; }
+  for (const o of sim.obstacles) { const d = o.s - fs; o.mesh.visible = o.alive && o.lap === lapV && d > -80 && d < 520; }
+  for (const p of sim.pickups) { const d = p.s - fs; p.mesh.visible = p.cd <= 0 && p.lap === lapV && d > -80 && d < 520; }
   // chimney smoke
   for (const c of chimneys) {
     if (Math.random() < 0.25) { const p = c.localToWorld(c.userData.chimney.clone()); emit(p, new V(rand(-0.3, 0.3) + 0.6, rand(1.2, 2), rand(-0.3, 0.3)), rand(1.5, 2.5), -0.2); }
@@ -1223,7 +1306,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__game = { simCore: sim, pickups, info: renderer.info, applyQuality, net, get link() { return { online, linkLost, raceId, live }; }, racers, obs: obstacles, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), KICKERS, FINISH_S, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
+window.__game = { simCore: sim, get pickups() { return sim.pickups; }, TR, setCourse, get course() { return course; }, info: renderer.info, applyQuality, net, get link() { return { online, linkLost, raceId, live }; }, racers, get obs() { return sim.obstacles; }, Q, fw, fwQueue, cam: camera, camLook, frameAt: (s) => frame(s, mkF()), get KICKERS() { return TR.KICKERS; }, get FINISH_S() { return TR.FINISH_S; }, HALF_W, groundH, get state() { return state; }, startCountdown, sim(sec, steer) {
   for (let t = 0; t < sec; t += 1 / 30) {
     if (state === 'countdown') { countdown -= 1 / 30; if (countdown <= 0) state = 'race'; }
     if (state === 'race' && endTimer > 0) { endTimer -= 1 / 30; if (endTimer <= 0) { showResults(); break; } }

@@ -1,14 +1,14 @@
 // Rooms, matchmaking and race hosting. Knows nothing about the transport: the
 // Netlify Server entry and the local dev server both feed it the same events.
 import { RaceSim, makeRacer, stylePoints, START_DELAY, type Racer } from '../shared/sim.ts';
-import { FINISH_S, WALL } from '../shared/track.ts';
+import { WALL, TRACKS, DEFAULT_TRACK, MAX_LAPS, isTrack } from '../shared/track.ts';
 import { clamp } from '../shared/math.ts';
 import { wireRacer, wireBall } from '../shared/wire.ts';
 import { Board, pointsFor } from './board.ts';
 export { wireRacer, wireBall };
 import {
   PROTOCOL, SNAP_HZ, MAX_RACERS, QUICK_LOBBY_SECS, FINISH_GRACE_SECS, RACE_MAX_SECS, ROOM_CODE_CHARS, RESUME_GRACE_SECS,
-  cleanName, type ClientMsg, type ServerMsg, type RacerInfo, type WireRacer, type WireBall, type LiveStats, type Activity, type Award,
+  cleanName, raceLimits, type CourseInfo, type ClientMsg, type ServerMsg, type RacerInfo, type WireRacer, type WireBall, type LiveStats, type Activity, type Award,
 } from '../shared/protocol.ts';
 
 export interface Conn { send(data: string): void; close(code?: number, reason?: string): void }
@@ -40,7 +40,11 @@ class Room {
   snapClock = 0;
   raceId = '';
   emptySince = 0;   // when the last player dropped out of a running race
-  constructor(public code: string, public mode: 'quick' | 'private') {}
+  track = DEFAULT_TRACK; laps = 1; seed = 0;
+  bots: boolean;    // empty seats filled with bots (always in quick races; the host's choice among friends)
+  scoring = true;   // false for a lone rider with no bots: a time trial earns no points
+  minT = 30; maxT = RACE_MAX_SECS;
+  constructor(public code: string, public mode: 'quick' | 'private') { this.bots = mode === 'quick'; }
 }
 
 export class Hub {
@@ -92,6 +96,7 @@ export class Hub {
       case 'create': if (p.hello) this.createPrivate(p, m.code); break;
       case 'resume': if (p.hello) this.onResume(p, m); break;
       case 'join': if (p.hello) this.joinPrivate(p, String(m.code ?? '').toUpperCase().slice(0, 4)); break;
+      case 'set': this.onSet(p, m); break;
       case 'go': if (p.room && p.room.host === p && p.room.phase === 'lobby') this.startRace(p.room); break;
       case 'leave': this.leaveRoom(p); break;
       case 'st': this.onState(p, m.r); break;
@@ -123,7 +128,12 @@ export class Hub {
   private joinQuick(p: Player) {
     this.leaveRoom(p);
     let room = [...this.rooms.values()].find((r) => r.mode === 'quick' && r.phase === 'lobby' && r.members.length < MAX_RACERS);
-    if (!room) { room = new Room(this.newCode(), 'quick'); this.rooms.set(room.code, room); }
+    if (!room) {
+      room = new Room(this.newCode(), 'quick'); this.rooms.set(room.code, room);
+      // quick races tour the mountains: a different track each time, short ones run twice
+      const def = TRACKS[Math.floor(Math.random() * TRACKS.length)];
+      room.track = def.id; room.laps = def.id === 'pinecone' ? 2 : 1;
+    }
     this.addMember(room, p);
     if (room.lobbyEnds === null) room.lobbyEnds = this.now() + QUICK_LOBBY_SECS * 1000;
     if (room.members.length >= MAX_RACERS) this.startRace(room); else this.sendLobby(room);
@@ -146,6 +156,14 @@ export class Hub {
     this.leaveRoom(p);
     this.addMember(room, p);
     if (room.members.length >= MAX_RACERS) this.startRace(room); else this.sendLobby(room);
+  }
+  private onSet(p: Player, m: Extract<ClientMsg, { t: 'set' }>) {
+    const room = p.room;
+    if (!room || room.mode !== 'private' || room.phase !== 'lobby' || room.host !== p) return;
+    if (isTrack(m.track)) room.track = m.track;
+    if (Number.isInteger(m.laps) && m.laps! >= 1 && m.laps! <= MAX_LAPS) room.laps = m.laps!;
+    if (typeof m.bots === 'boolean') room.bots = m.bots;
+    this.sendLobby(room);
   }
   private addMember(room: Room, p: Player) {
     room.members.push(p); p.room = room; p.k = -1;
@@ -174,7 +192,7 @@ export class Hub {
   private sendLobby(room: Room) {
     const players: RacerInfo[] = room.members.map((m, i) => ({ k: i, name: m.name, flag: m.country.code, human: true }));
     const startsIn = room.lobbyEnds === null ? null : Math.max(0, (room.lobbyEnds - this.now()) / 1000);
-    for (const m of room.members) this.send(m.conn, { t: 'lobby', code: room.code, mode: room.mode, host: room.host === m, players, startsIn });
+    for (const m of room.members) this.send(m.conn, { t: 'lobby', code: room.code, mode: room.mode, host: room.host === m, players, startsIn, track: room.track, laps: room.laps, bots: room.bots });
   }
   private newCode() {
     for (;;) {
@@ -188,19 +206,27 @@ export class Hub {
   private startRace(room: Room) {
     if (room.phase !== 'lobby' || !room.members.length) return;
     room.phase = 'race';
-    const sim = new RaceSim();
-    // humans get random grid slots; bots fill the rest
-    const slots = [...Array(MAX_RACERS).keys()].sort(() => Math.random() - 0.5);
+    room.seed = 1 + Math.floor(Math.random() * 1e9);
+    const sim = new RaceSim({ track: room.track, laps: room.laps, seed: room.seed });
+    const lim = raceLimits(sim.raceLength);
+    room.minT = lim.min; room.maxT = lim.max;
+    // humans get random racer numbers; bots fill the rest of the grid when the room wants them
+    const n = room.bots ? MAX_RACERS : room.members.length;
+    room.scoring = room.bots || n >= 2;
+    const slots = [...Array(n).keys()].sort(() => Math.random() - 0.5);
     const bots = [...BOTS].sort(() => Math.random() - 0.5);
-    const byK: (Player | null)[] = Array(MAX_RACERS).fill(null);
+    const byK: (Player | null)[] = Array(n).fill(null);
     room.members.forEach((m, i) => { m.k = slots[i]; byK[m.k] = m; });
+    // a small field lines up on the front boxes, in random order
+    const boxes = n < MAX_RACERS ? [1, 2, 0, 3, 5, 6, 4, 7].slice(0, n).sort(() => Math.random() - 0.5) : null;
     room.info = [];
-    for (let k = 0; k < MAX_RACERS; k++) {
+    for (let k = 0; k < n; k++) {
       const m = byK[k];
       const [bn, bf] = bots[k];
       const info: RacerInfo = m ? { k, name: m.name, flag: m.country.code, human: true } : { k, name: bn, flag: bf, human: false };
+      if (boxes) info.g = boxes[k];
       room.info.push(info);
-      sim.racers.push(makeRacer(k, info.name, info.flag, m ? 'remote' : 'ai', !!m));
+      sim.racers.push(makeRacer(k, info.name, info.flag, m ? 'remote' : 'ai', !!m, info.g));
     }
     sim.reset();
     room.sim = sim;
@@ -210,7 +236,7 @@ export class Hub {
     room.firstFinish = null;
     room.raceId = Array.from({ length: 8 }, () => ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)]).join('');
     this.races.set(room.raceId, room);
-    for (const m of room.members) this.send(m.conn, { t: 'start', race: room.raceId, at: room.startAt, you: m.k, racers: room.info });
+    for (const m of room.members) this.send(m.conn, { t: 'start', race: room.raceId, at: room.startAt, you: m.k, racers: room.info, course: { track: room.track, laps: room.laps, seed: room.seed } });
   }
 
   private raceTick(room: Room, t: number) {
@@ -239,26 +265,28 @@ export class Hub {
     const humans = sim.racers.filter((r) => r.human);
     const allDone = humans.every((r) => r.finished);
     const grace = room.firstFinish !== null && t - room.firstFinish > FINISH_GRACE_SECS * 1000;
-    if (allDone || grace || sim.time > RACE_MAX_SECS) this.endRace(room, allDone ? 2500 : 0);
+    if (allDone || grace || sim.time > room.maxT) this.endRace(room, allDone ? 2500 : 0);
   }
 
   private endRace(room: Room, delayMs: number) {
     if (room.phase !== 'race') return;
     room.phase = 'done';
     const send = () => {
-      const sim = room.sim!;
+      const sim = room.sim!, finish = sim.finish;
       const list = sim.racers.map((r) => r.finished
         ? { k: r.k, time: r.finishTime, est: false }
-        : { k: r.k, time: sim.time + Math.max(0, FINISH_S - r.s) / Math.max(20, r.v), est: true });
+        : { k: r.k, time: sim.time + Math.max(0, finish - r.s) / Math.max(20, r.v), est: true });
       list.sort((a, b) => a.time - b.time);
       // points for each human who actually crossed the line, credited to their country
       const awards: Award[] = [];
       for (const m of room.members) {
         const r = m.k >= 0 ? sim.racers[m.k] : null;
-        if (!r || !r.finished || r.finishTime < 30) continue;
+        if (!r || !r.finished || r.finishTime < room.minT) continue;
         const place = list.findIndex((x) => x.k === r.k) + 1;
-        const style = stylePoints(r), pts = pointsFor(place, r.hits, style);
+        // a lone rider with no bots is practising: nothing to beat, so nothing to score
+        const style = stylePoints(r), pts = room.scoring ? pointsFor(place, r.hits, style) : 0;
         awards.push({ k: r.k, pts, place, hits: r.hits, style });
+        if (!room.scoring) continue;
         this.note({ name: m.name, flag: m.country.code, place, pts, at: this.now() });
         if (this.mayAward(m.ip)) this.board.add(m.country.code, m.country.name, pts, place === 1);
       }
@@ -294,7 +322,7 @@ export class Hub {
   }
   private onHit(p: Player, id: unknown, by: unknown) {
     const r = this.racerOf(p);
-    if (!r || typeof id !== 'string' || !finite(by) || by < 0 || by >= MAX_RACERS) return;
+    if (!r || typeof id !== 'string' || !finite(by) || !Number.isInteger(by) || by < 0 || by >= p.room!.sim!.racers.length) return;
     const sim = p.room!.sim!;
     sim.removeBall(id); sim.drain();
     sim.racers[by].hits++;
@@ -302,8 +330,9 @@ export class Hub {
   }
   private onFinish(p: Player, time: unknown) {
     const r = this.racerOf(p);
-    const elapsed = (this.now() - p.room!.startAt) / 1000;
-    if (!r || r.finished || !finite(time) || time < 30 || elapsed < 40) return;   // nobody gets down the mountain that fast
+    if (!r) return;
+    const room = p.room!, elapsed = (this.now() - room.startAt) / 1000;
+    if (r.finished || !finite(time) || time < room.minT || elapsed < room.minT + 2) return;   // nobody gets down the mountain that fast
     r.finished = true; r.finishTime = Math.min(time, elapsed + 3);
     if (p.room!.firstFinish === null) p.room!.firstFinish = this.now();
     this.broadcast(p.room!, { t: 'fin', k: r.k, time });
@@ -327,36 +356,42 @@ export class Hub {
   private onResume(p: Player, m: Extract<ClientMsg, { t: 'resume' }>) {
     const t = this.now(), fail = () => this.send(p.conn, { t: 'error', msg: 'That race is over.' });
     if (typeof m.race !== 'string' || !/^[A-Z]{8}$/.test(m.race) || !Number.isInteger(m.k) || m.k < 0 || m.k >= MAX_RACERS) return fail();
+    const c = m.course as CourseInfo | undefined;
     let room = this.races.get(m.race);
     if (!room) {
       const okW = (w: unknown): w is WireRacer => Array.isArray(w) && w.length >= 12 && w.every(finite);
-      if (!finite(m.startAt) || t - m.startAt > RACE_MAX_SECS * 1000 || m.startAt - t > 8000) return fail();
-      if (!Array.isArray(m.roster) || m.roster.length !== MAX_RACERS || !Array.isArray(m.states) || m.states.length !== MAX_RACERS || !m.states.every(okW)) return fail();
+      if (!c || !isTrack(c.track) || !Number.isInteger(c.laps) || c.laps < 1 || c.laps > MAX_LAPS || !finite(c.seed)) return fail();
+      const n = Array.isArray(m.roster) ? m.roster.length : 0;
+      if (n < 1 || n > MAX_RACERS || m.k >= n || !Array.isArray(m.states) || m.states.length !== n || !m.states.every(okW)) return fail();
+      const sim = new RaceSim({ track: c.track, laps: c.laps, seed: c.seed });
+      const lim = raceLimits(sim.raceLength);
+      if (!finite(m.startAt) || t - m.startAt > lim.max * 1000 || m.startAt - t > 8000) return fail();
       room = new Room(this.newCode(), 'quick');
       room.phase = 'race'; room.raceId = m.race; room.startAt = m.startAt; room.emptySince = t;
-      const sim = new RaceSim();
-      room.info = m.roster.map((x, k) => ({ k, name: cleanName(x?.name), flag: String(x?.flag ?? '').replace(/[^A-Z]/g, '').slice(0, 2), human: !!x?.human }));
+      room.track = c.track; room.laps = c.laps; room.seed = c.seed; room.minT = lim.min; room.maxT = lim.max;
+      room.bots = m.roster.some((x) => !x?.human); room.scoring = room.bots || n >= 2;
+      room.info = m.roster.map((x, k) => ({ k, name: cleanName(x?.name), flag: String(x?.flag ?? '').replace(/[^A-Z]/g, '').slice(0, 2), human: !!x?.human, ...(Number.isInteger(x?.g) && x.g! >= 0 && x.g! < MAX_RACERS ? { g: x.g } : {}) }));
       // everyone starts as a bot here; humans take their sleigh back as each one reconnects
-      for (const info of room.info) sim.racers.push(makeRacer(info.k, info.name, info.flag, 'ai', false));
+      for (const info of room.info) sim.racers.push(makeRacer(info.k, info.name, info.flag, 'ai', false, info.g));
       sim.reset();
       sim.phase = t >= m.startAt ? 'race' : 'grid';
       sim.time = Math.max(0, (t - m.startAt) / 1000);
       sim.racers.forEach((r, k) => applyWire(r, m.states[k]));
       if (Array.isArray(m.fin)) for (const f of m.fin.slice(0, MAX_RACERS)) {
-        if (!Array.isArray(f) || !Number.isInteger(f[0]) || f[0] < 0 || f[0] >= MAX_RACERS || !finite(f[1]) || f[1] < 30 || f[1] > sim.time + 3) continue;
+        if (!Array.isArray(f) || !Number.isInteger(f[0]) || f[0] < 0 || f[0] >= n || !finite(f[1]) || f[1] < lim.min || f[1] > sim.time + 3) continue;
         if (room.info[f[0]].human && f[0] !== m.k) continue;        // other players report their own finish
         sim.racers[f[0]].finished = true; sim.racers[f[0]].finishTime = f[1];
       }
       room.sim = sim; room.simClock = Math.max(t, m.startAt);
       this.rooms.set(room.code, room); this.races.set(room.raceId, room);
     }
-    if (room.phase !== 'race' || !room.sim || !room.info[m.k].human || room.members.some((x) => x.k === m.k)) return fail();
+    if (room.phase !== 'race' || !room.sim || !room.info[m.k]?.human || room.members.some((x) => x.k === m.k)) return fail();
     this.leaveRoom(p);
     room.members.push(p); p.room = room; p.k = m.k;
     if (!room.host) room.host = p;
     const r = room.sim.racers[m.k];
     r.control = 'remote'; r.human = true; r.name = p.name; r.flag = p.country.code;
-    room.info[m.k] = { k: m.k, name: p.name, flag: p.country.code, human: true };
+    room.info[m.k] = { ...room.info[m.k], name: p.name, flag: p.country.code, human: true };
     if (Array.isArray(m.states) && Array.isArray(m.states[m.k]) && m.states[m.k].length >= 12 && m.states[m.k].every(finite)) applyWire(r, m.states[m.k]);
     if (finite(m.hits)) r.hits = Math.max(r.hits, clamp(Math.floor(m.hits), 0, 5));
     this.send(p.conn, { t: 'resumed' });

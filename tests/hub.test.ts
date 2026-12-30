@@ -8,7 +8,7 @@ import { Board, pointsFor, boardKey } from '../src/server/board.ts';
 class FakeClient {
   inbox: ServerMsg[] = [];
   sim: RaceSim | null = null;
-  you = -1; startAt = 0; race = ''; resumed = 0; errors: string[] = []; results: any = null; hitsTaken = 0; closed = false;
+  you = -1; startAt = 0; race = ''; course: any = null; resumed = 0; errors: string[] = []; results: any = null; hitsTaken = 0; closed = false;
   conn = { send: (d: string) => this.inbox.push(JSON.parse(d)), close: () => { this.closed = true; } };
   constructor(public hub: Hub, public name: string) {}
   say(m: object) { this.hub.message(this.conn, JSON.stringify(m)); }
@@ -20,14 +20,15 @@ class FakeClient {
     hub.open(this.conn, country);
     this.say({ t: 'hello', v: PROTOCOL, name: this.name });
     const sim = this.sim!;
-    this.say({ t: 'resume', race: this.race, k: this.you, startAt: this.startAt, roster: sim.racers.map((r) => ({ k: r.k, name: r.name, flag: r.flag, human: r.human })), states: sim.racers.map(wireRacer), fin: sim.racers.filter((r) => r.finished).map((r) => [r.k, r.finishTime]), hits: 0 });
+    this.say({ t: 'resume', race: this.race, k: this.you, startAt: this.startAt, course: this.course, roster: sim.racers.map((r) => ({ k: r.k, name: r.name, flag: r.flag, human: r.human, g: r.g })), states: sim.racers.map(wireRacer), fin: sim.racers.filter((r) => r.finished).map((r) => [r.k, r.finishTime]), hits: 0 });
   }
   pump(now: number, dt: number) {
     for (const m of this.inbox.splice(0)) {
       if (m.t === 'start') {
         this.you = m.you; this.startAt = m.at; this.race = m.race;
-        this.sim = new RaceSim();
-        this.sim.racers = m.racers.map((i) => makeRacer(i.k, i.name, i.flag, i.k === m.you ? 'ai' : 'remote', i.human));
+        this.course = m.course;
+        this.sim = new RaceSim(m.course);
+        this.sim.racers = m.racers.map((i) => makeRacer(i.k, i.name, i.flag, i.k === m.you ? 'ai' : 'remote', i.human, i.g));
         this.sim.reset();
       } else if (m.t === 'snap' && this.sim) {
         for (const w of m.r) if (w[0] !== this.you) Object.assign(this.sim.racers[w[0]], { s: w[1], u: w[2], vs: w[3], vu: w[4], y: w[5], vy: w[6], psi: w[7], air: w[9] > 0 });
@@ -216,5 +217,84 @@ describe('dropped connections and server restarts', () => {
     const hub = new Hub(() => 0), c = new FakeClient(hub, 'x');
     hub.open(c.conn, LK);
     expect((c.inbox[0] as any).stats).toEqual({ online: 1, racing: 0, races: 0, recent: [] });
+  });
+});
+
+describe('tracks, laps and friends-only races', () => {
+  const open = (hub: Hub, name: string, code = 'LK') => { const c = new FakeClient(hub, name); hub.open(c.conn, { code, name: code }, name); c.say({ t: 'hello', v: PROTOCOL, name }); return c; };
+  const last = (c: FakeClient, t: string) => c.inbox.filter((m) => m.t === t).pop() as any;
+  const run = (hub: Hub, cs: FakeClient[], clock: { now: number }, maxSecs: number) => {
+    const dt = 1 / 60; let steps = 0;
+    while (!cs.every((c) => c.results) && steps++ < 60 * maxSecs) { clock.now += dt * 1000; vi.advanceTimersByTime(dt * 1000); hub.tick(); for (const c of cs) c.pump(clock.now, dt); }
+  };
+
+  it('a friends race has no bots unless the host adds them; only the host sets the course', () => {
+    vi.useFakeTimers();
+    const clock = { now: 1000 }, board = new Board();
+    const hub = new Hub(() => clock.now, board);
+    const a = open(hub, 'Ann', 'LK'), b = open(hub, 'Ben', 'IN');
+    a.say({ t: 'create' });
+    const l0 = last(a, 'lobby');
+    expect([l0.bots, l0.track, l0.laps]).toEqual([false, 'reindeer', 1]);
+    b.say({ t: 'join', code: l0.code });
+    b.say({ t: 'set', track: 'glacier', laps: 3, bots: true });            // not the host: ignored
+    expect(last(b, 'lobby').track).toBe('reindeer');
+    a.say({ t: 'set', track: 'nowhere', laps: 9 });                         // junk: ignored
+    a.say({ t: 'set', track: 'pinecone', laps: 2 });
+    const l1 = last(b, 'lobby');
+    expect([l1.track, l1.laps, l1.bots]).toEqual(['pinecone', 2, false]);
+    a.say({ t: 'go' });
+    const st = last(a, 'start');
+    expect(st.racers.length).toBe(2);
+    expect(st.racers.every((r: any) => r.human)).toBe(true);
+    expect(st.course.track).toBe('pinecone'); expect(st.course.laps).toBe(2); expect(st.course.seed).toBeGreaterThan(0);
+    expect(new Set(st.racers.map((r: any) => r.g)).size).toBe(2);           // two different front boxes
+    run(hub, [a, b], clock, 200);
+    const res = (a as any).lastResults;
+    expect(res.list.length).toBe(2);
+    expect(res.awards.length).toBe(2);
+    expect(res.awards.map((x: any) => x.place).sort()).toEqual([1, 2]);
+    // two laps of the short track take about twice one lap
+    expect(res.list[0].time).toBeGreaterThan(55); expect(res.list[0].time).toBeLessThan(95);
+    expect(board.top(5).reduce((n, r) => n + r.points, 0)).toBeGreaterThan(150);
+  });
+
+  it('riding alone with no bots is a time trial: it finishes but scores nothing', () => {
+    vi.useFakeTimers();
+    const clock = { now: 1000 }, board = new Board();
+    const hub = new Hub(() => clock.now, board);
+    const a = open(hub, 'Solo');
+    a.say({ t: 'create' }); a.say({ t: 'set', track: 'pinecone' }); a.say({ t: 'go' });
+    expect(last(a, 'start').racers.length).toBe(1);
+    run(hub, [a], clock, 120);
+    const res = (a as any).lastResults;
+    expect(res.list.length).toBe(1); expect(res.list[0].est).toBe(false);
+    expect(res.awards[0].pts).toBe(0);
+    expect(board.top(5).length).toBe(0);
+  });
+
+  it('the host can add bots back', () => {
+    const hub = new Hub(() => 1000);
+    const a = open(hub, 'Ann');
+    a.say({ t: 'create' }); a.say({ t: 'set', bots: true }); a.say({ t: 'go' });
+    const st = last(a, 'start');
+    expect(st.racers.length).toBe(8); expect(st.racers.filter((r: any) => r.human).length).toBe(1);
+  });
+
+  it('a lapped friends race survives a server restart', () => {
+    vi.useFakeTimers();
+    const clock = { now: 1000 };
+    const hub1 = new Hub(() => clock.now), hub2 = new Hub(() => clock.now, new Board());
+    const a = open(hub1, 'Ann'), b = open(hub1, 'Ben', 'IN');
+    a.say({ t: 'create' }); b.say({ t: 'join', code: last(a, 'lobby').code });
+    a.say({ t: 'set', track: 'pinecone', laps: 2 }); a.say({ t: 'go' });
+    const dt = 1 / 60;
+    for (let i = 0; i < 60 * 25; i++) { clock.now += dt * 1000; hub1.tick(); a.pump(clock.now, dt); b.pump(clock.now, dt); }
+    a.reconnect(hub2, { code: 'LK', name: 'LK' }); b.reconnect(hub2, { code: 'IN', name: 'IN' });
+    let steps = 0;
+    while (!(a.results && b.results) && steps++ < 60 * 150) { clock.now += dt * 1000; vi.advanceTimersByTime(dt * 1000); hub2.tick(); a.pump(clock.now, dt); b.pump(clock.now, dt); }
+    expect(a.resumed + b.resumed).toBe(2);
+    expect((a as any).lastResults.list.length).toBe(2);
+    expect((a as any).lastResults.awards.length).toBe(2);
   });
 });

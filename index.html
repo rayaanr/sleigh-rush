@@ -65,6 +65,17 @@ button{font-family:inherit}
 #lbList li .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .flag{font-size:11px;font-weight:700;color:var(--muted);background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 4px;flex:none}
 .note{margin:0;font-size:13px;color:var(--muted)}
+.opts{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.opts label{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--ink)}
+.opts label>span{color:var(--muted);font-weight:500}
+.opts select{font:600 14px Fredoka,sans-serif;color:var(--ink);background:#eef3f9;border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-height:40px;max-width:100%}
+.opts select:disabled{opacity:1;background:#f6f8fb;border-color:transparent;appearance:none;-webkit-appearance:none;padding-right:10px}
+.opts .chk{cursor:pointer}.opts .chk input{width:20px;height:20px;accent-color:var(--red)}.opts .chk input:disabled+span{opacity:.6}
+.soloOpts label>span{font-size:13px}.soloOpts select{min-height:36px;padding:6px 8px;font-size:13px}
+#flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:5}
+#flash.go{animation:lapflash .7s ease-out}
+@keyframes lapflash{0%{opacity:.95}100%{opacity:0}}
+#dist b{display:block;font-size:14px;font-weight:700}
 .lobbyCard .row .gift{flex:1}
 @media (max-width:760px){.joinCard{max-width:none}}
 
@@ -230,7 +241,7 @@ body.done #hint{opacity:0}
 
 <div id="menu">
   <div>
-    <span class="ribbon">Reindeer Mountain</span>
+    <span id="ribbon" class="ribbon">Reindeer Mountain</span>
     <h1>Sleigh <em>Rush</em></h1>
     <p class="lead">Race players from around the world down the snowy mountain. Grab snowballs, splat whoever's ahead, and dodge the rocks.</p>
     <div class="joinCard">
@@ -244,6 +255,7 @@ body.done #hint{opacity:0}
         <button class="tagbtn green" type="submit">Join</button>
         <button id="solo" class="linkbtn" type="button">Practice offline</button>
       </form>
+      <div class="opts soloOpts"><label><span>Practice on</span><select id="soloTrack" aria-label="Practice track"></select></label><label><select id="soloLaps" aria-label="Practice laps"></select></label></div>
       <div class="statusRow"><span id="net" class="net">Connecting…</span><button id="gfx" class="linkbtn" type="button">Graphics: Auto</button></div>
     </div>
   </div>
@@ -274,6 +286,7 @@ body.done #hint{opacity:0}
   <div class="lobbyCard">
     <div class="lobbyHead"><h2 id="lbTitle">Quick race</h2><span id="lbWhen" class="when"></span></div>
     <div id="lbCodeRow" class="codeShow hide"><span>Race code</span><b id="lbCode">----</b><button id="lbCopy" class="tagbtn green" type="button">Copy link</button></div>
+    <div id="lbOpts" class="opts hide"><label><span>Track</span><select id="lbTrack"></select></label><label><span>Laps</span><select id="lbLaps"></select></label><label id="lbBotsRow" class="chk"><input id="lbBots" type="checkbox"><span>Add bots</span></label></div>
     <ol id="lbList"></ol>
     <p id="lbNote" class="note">Empty spots are filled with bots.</p>
     <div class="row"><button id="lbGo" class="gift hide" type="button">Start now</button><button id="lbLeave" class="tagbtn green" type="button">Leave</button></div>
@@ -281,6 +294,7 @@ body.done #hint{opacity:0}
 </div>
 
 <div id="rush"></div>
+<div id="flash"></div>
 <div id="hud" class="hide">
   <div id="pos"></div>
   <div id="mapBox"><canvas id="minimap" width="150" height="230"></canvas><div id="dist"></div></div>
@@ -312,7 +326,7 @@ body.done #hint{opacity:0}
   </div>
   <div class="list">
     <h2>Results</h2>
-    <div class="sub">Reindeer Mountain</div>
+    <div id="resSub" class="sub">Reindeer Mountain</div>
     <ol id="resList" class="hand"></ol>
     <div class="ract">
       <button id="again" class="gift" type="button">Race again<kbd>Enter</kbd></button>
